@@ -157,4 +157,15 @@ def getGnModifierState(modifier):
     if hasattr(modifier, 'properties'):
         interface = modifier.properties
         return (_rnaSocketState(interface.inputs), _rnaSocketState(interface.outputs))
-    return tuple((key, str(value)) for key, value in sorted(modifier.items()))
+    return tuple((key, _legacySocketState(value)) for key, value in sorted(modifier.items()))
+
+
+def _legacySocketState(value):
+    """Store array contents, not IDPropertyArray's length-only display string."""
+    if isinstance(value, bpy.types.ID):
+        return value.as_pointer()
+    if hasattr(value, 'to_list'):
+        return tuple(_legacySocketState(item) for item in value.to_list())
+    if hasattr(value, 'to_dict'):
+        return tuple((key, _legacySocketState(item)) for key, item in sorted(value.to_dict().items()))
+    return value
