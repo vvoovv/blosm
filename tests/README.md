@@ -22,7 +22,11 @@ One catalog supplies three execution profiles:
 Base excludes only `baking`, `export` and `pml`, recorded as `not_applicable` in a
 full run. Imagery, Geometry Nodes/Buildify, GPX, terrain, OSM and ordinary 3D Tiles
 are common features and must pass in Base. OSM and 3D Tiles retain their tests
-with Single object both enabled and disabled.
+with Single object both enabled and disabled. The OSM progressive suite also
+imports over Geometry Nodes terrain in blocking/progressive modes, checks input
+change cancellation and preserves completed results. The geometry-nodes suite
+checks modifier snapshots for values, references, input modes and output attributes
+against each installed Base/Pro candidate on the configured Blender versions.
 
 Build profiles require a root-layout Blender extension ZIP containing
 `blender_manifest.toml` and `__init__.py`. Use the distributables produced by the

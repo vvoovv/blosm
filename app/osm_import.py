@@ -25,6 +25,7 @@ from ..progressive.core import Job, LazyTransport, YieldToUI
 from ..progressive.ownership import Ownership, alive
 from ..progressive import blender as driver
 from ..renderer import Renderer
+from ..util.geometry_nodes import getGnModifierState
 
 last_result = None
 
@@ -151,7 +152,7 @@ class OsmImport:
                     values.append((prop.identifier, tuple(value) if getattr(prop, 'is_array', False) else value))
                 elif prop.type == 'POINTER' and isinstance(value, bpy.types.ID):
                     values.append((prop.identifier, value.as_pointer()))
-            inputs = tuple((key, str(value)) for key, value in modifier.items()) if modifier.type == 'NODES' else ()
+            inputs = getGnModifierState(modifier) if modifier.type == 'NODES' else ()
             modifiers.append((modifier.type, tuple(values), inputs))
         return (obj.data.as_pointer(), tuple(v for row in obj.matrix_world for v in row),
                 hashlib.sha256(coordinates.tobytes()).digest(), len(obj.data.polygons), tuple(modifiers))

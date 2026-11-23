@@ -123,3 +123,38 @@ def setGnOutputAttribute(modifier, identifier, attributeName):
             raise TypeError("Output %r does not support storing an attribute" % identifier)
         modifier[key] = attributeName
     modifier.id_data.update_tag()
+
+
+def _rnaSocketState(owner):
+    """Copy socket configuration without retaining mutable RNA array wrappers."""
+    state = []
+    for prop in owner.bl_rna.properties:
+        if prop.identifier in ('rna_type', 'name'):
+            continue
+        value = getattr(owner, prop.identifier)
+        if prop.type in ('BOOLEAN', 'INT', 'FLOAT', 'STRING', 'ENUM'):
+            value = tuple(value) if getattr(prop, 'is_array', False) else value
+        elif prop.type == 'POINTER':
+            if value is not None:
+                value = value.as_pointer() if isinstance(value, bpy.types.ID) else _rnaSocketState(value)
+        else:
+            continue
+        state.append((prop.identifier, value))
+    return tuple(state)
+
+
+def getGnModifierState(modifier):
+    """Snapshot input values/modes and output attributes for change detection.
+
+    Blender's typed socket interface replaces modifier IDProperties in 5.2.
+    Feature detection also supports builds that retain the older interface.
+    Reading the state never initializes or edits modifier properties.
+    """
+    if modifier.type != 'NODES':
+        raise TypeError("Expected a Geometry Nodes modifier")
+    if modifier.node_group is None:
+        return ()
+    if hasattr(modifier, 'properties'):
+        interface = modifier.properties
+        return (_rnaSocketState(interface.inputs), _rnaSocketState(interface.outputs))
+    return tuple((key, str(value)) for key, value in sorted(modifier.items()))
