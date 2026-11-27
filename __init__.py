@@ -118,7 +118,7 @@ class BlosmPreferences(bpy.types.AddonPreferences, ape.AssetPackageEditor):
         if self.screenType == "ape":
             self.drawApe(context)
         else:
-            layout.label(text="Data directory (empty uses Blender's extension storage):")
+            layout.label(text="Data directory for downloaded files:")
             layout.prop(self, "dataDir")
             
             if blenderApp.app.isPro:
