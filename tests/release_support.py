@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
-from release_target import REPO, ADDON_ROOT, PACKAGE, PROFILE, assert_target
+from release_target import REPO, ADDON_ROOT, PACKAGE, PROFILE, FIXTURE_ROOT, assert_target
 DEFAULT_ARTIFACTS = REPO.parent / "artifacts" / "blosm_release_tests"
 
 
@@ -23,7 +23,7 @@ def arguments():
     parser = argparse.ArgumentParser()
     parser.add_argument('--artifacts', required=True, type=Path)
     parser.add_argument('--osm-root', type=Path, default=REPO.parent / 'osm_extracts')
-    parser.add_argument('--fixture-root', type=Path, default=DEFAULT_ARTIFACTS / 'fixtures')
+    parser.add_argument('--fixture-root', type=Path, default=FIXTURE_ROOT)
     parser.add_argument('--assets', type=Path)
     parser.add_argument('--candidate-zip', type=Path)
     parser.add_argument('--extended', action='store_true')

@@ -65,8 +65,8 @@ For development checks against the checkout:
   --blender '../tools/blender/blender.exe' `
   --assets ../test-assets/blosm `
   --osm-root ../osm_extracts `
-  --fixture-root ../artifacts/blosm_release_tests/fixtures `
-  --helsinki ../artifacts/direct_gltf_import/helsinki/1 `
+  --fixture-root ../blosm_build_assets/fixtures `
+  --helsinki ../blosm_build_assets/tiles/helsinki/1 `
   --artifacts ../artifacts/blosm_release_tests/my_run_45
 ```
 
@@ -131,6 +131,11 @@ files currently untracked in that repository must also be provisioned on another
 runner. Do not change input hashes merely to make a failed preflight pass.
 `tests/fixtures/local_catalog.toml` pins the user's real GPX and Buildify binaries.
 There is no synthetic GPX fixture.
+Reusable inputs live in `../blosm_build_assets/fixtures` and
+`../blosm_build_assets/tiles/helsinki`; `manifest.json` in that asset folder
+records every provisioned file's SHA-256. The two local catalog hashes are
+unchanged. Keep generated scenes, caches and reports under `../artifacts`.
+See [build asset provisioning](../../blosm_build/BUILD_ASSETS.md).
 
 `--helsinki` is optional and must name the directory directly containing the
 three downloaded B3DM files. Supplying an empty directory fails. These inputs

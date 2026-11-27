@@ -13,6 +13,7 @@ import time
 sys.dont_write_bytecode = True
 from release_support import REPO, DEFAULT_ARTIFACTS, catalog, osm_path, real_fixture
 from release_process import owned_process
+from release_target import FIXTURE_ROOT
 
 from release_profiles import NEW, EXISTING, CORE, SUITES, GUI_SUITES, select_suites, inspect_candidate
 
@@ -28,7 +29,7 @@ def main():
     parser.add_argument('--artifacts', type=Path,
                         default=DEFAULT_ARTIFACTS / datetime.now().strftime('%Y%m%d_%H%M%S'))
     parser.add_argument('--osm-root', type=Path, default=REPO.parent / 'osm_extracts')
-    parser.add_argument('--fixture-root', type=Path, default=DEFAULT_ARTIFACTS / 'fixtures')
+    parser.add_argument('--fixture-root', type=Path, default=FIXTURE_ROOT)
     parser.add_argument('--assets', type=Path, help='Pro asset directory (required for export suite)')
     parser.add_argument('--candidate-zip', type=Path, help='Candidate extension ZIP (required for Base/Pro profiles)')
     parser.add_argument('--helsinki', type=Path, help='Optional downloaded real tile fixtures')

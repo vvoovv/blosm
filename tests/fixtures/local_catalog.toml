@@ -1,4 +1,4 @@
-# User-supplied binary inputs live under the configurable artifacts fixture root.
+# User-supplied inputs live under blosm_build_assets/fixtures (or --fixture-root).
 [gpx]
 path = "gpx/2026-04-16_13-16_Thu.gpx"
 sha256 = "4c933280057fecf74ab26a077cecdf1d57e4a98e89c56b36570fa3cc6b2c903d"

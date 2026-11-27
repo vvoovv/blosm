@@ -237,7 +237,7 @@ profile names to avoid Windows path-length problems. Do not run CPU-heavy
 comparison processes concurrently.
 
 `--sample helsinki` reads the three approved benchmark files under
-`artifacts/direct_gltf_import/helsinki/1`; `--helsinki PATH` overrides that folder.
+`blosm_build_assets/tiles/helsinki/1`; `--helsinki PATH` overrides that folder.
 It does not download or cache new dataset files. `--save-scene` saves a generated
 development scene under the run's artifact directory; `--seed-scene PATH` loads
 it through the launcher before executing Python.
