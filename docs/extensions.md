@@ -76,3 +76,19 @@ is a separate publishing process with its own content and review requirements.
 References: [extension manifest and packaging](https://docs.blender.org/manual/en/latest/advanced/extensions/getting_started.html),
 [add-on migration](https://docs.blender.org/manual/en/latest/advanced/extensions/addons.html),
 [Blender add-on guidelines](https://developer.blender.org/docs/handbook/addons/guidelines/).
+
+## Local OpenStreetMap PBF files
+
+Choose **OpenStreetMap > Import from > file**, then select an `.osm.pbf` file.
+Enable **Filter by coordinates** to use the extent controls. Ways crossing the
+rectangle and areas enclosing it keep their full geometry, including holes.
+Missing geometry can only be resolved from members present in the extract.
+The importer scans the snapshot and uses temporary disk space during import.
+It supports raw and zlib PBF blocks. Split extents crossing the date line into
+two imports and use **Relative to initial import** to align them.
+
+The private Python runtime in `lib/protobuf` comes from the protobuf 7.36.2
+pure-Python distribution. Its package imports are relative and its backend
+selector uses Python. The two OSM schema bindings come from osmiter 1.3.1
+(OSM-binary fileformat.proto and osmformat.proto). Their licenses ship alongside
+the code. Blender requires no additional package installation.

@@ -4,7 +4,7 @@ import tomllib
 import zipfile
 
 NEW = {
-    'osm_progressive': 'check_osm_progressive.py',
+    'osm_progressive': 'check_osm_progressive.py', 'osm_pbf': 'check_osm_pbf.py',
     'osm': 'check_release_osm.py', 'gpx': 'check_release_gpx.py',
     'geometry_nodes': 'check_release_geometry_nodes.py', 'buildify': 'check_release_buildify.py',
     'terrain': 'check_release_terrain.py', 'overlay': 'check_release_overlay.py',
@@ -28,7 +28,7 @@ EXISTING = {
 }
 CORE = ['preflight', 'standalone', 'direct', 'operator', 'progressive', 'concurrent', 'osm_progressive',
         'cesium_ion', 'attribution', 'tile_transforms',
-        'osm', 'roofs', 'gpx', 'geometry_nodes', 'buildify', 'terrain', 'overlay',
+        'osm', 'osm_pbf', 'roofs', 'gpx', 'geometry_nodes', 'buildify', 'terrain', 'overlay',
         'validation', 'baking', 'export', 'pml']
 PRO_ONLY = frozenset(('baking', 'export', 'pml'))
 GUI_SUITES = ('ui', 'osm_progressive_ui', 'cesium_ion_ui', 'attribution_ui')

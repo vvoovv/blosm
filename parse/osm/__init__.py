@@ -17,10 +17,13 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """
 
-import xml.etree.cElementTree as etree
-
+from . import xml
 from .node import Node
 from .way import Way
+
+
+def is_pbf(filepath):
+    return str(filepath).lower().endswith('.pbf')
 
 
 class Osm:
@@ -87,36 +90,11 @@ class Osm:
             (condition, manager, renderer, layerId)
         )
     
+    _elements = staticmethod(xml.elements)
+
     def parse(self, filepath, **kwargs):
         for _ in self.parse_steps(filepath, **kwargs):
             pass
-
-    @staticmethod
-    def _elements(filepath):
-        # Clear only after the consumer has decoded the entire top-level record.
-        # Removing it from the root also bounds the XML tree for large files.
-        parser = etree.XMLPullParser(events=('start', 'end'))
-        depth = 0
-        root = None
-        with open(filepath, 'rb') as stream:
-            while True:
-                chunk = stream.read(16384)
-                if not chunk:
-                    parser.close()
-                    break
-                parser.feed(chunk)
-                for event, element in parser.read_events():
-                    if event == 'start':
-                        depth += 1
-                        if depth == 1:
-                            root = element
-                    else:
-                        if depth == 2:
-                            yield element
-                            root.remove(element)
-                            element.clear()
-                        depth -= 1
-                yield None
 
     def parse_steps(self, filepath, **kwargs):
         forceExtentCalculation = kwargs.get("forceExtentCalculation")
@@ -127,22 +105,23 @@ class Osm:
         
         relations = self.relations
         
-        for e in self._elements(filepath): # e stands for element
-            if e is None:
+        bounds = kwargs.get("bounds")
+        if is_pbf(filepath):
+            from .pbf.selection import ordered_records
+            self.app.loadMissingMembers = False
+            records = ordered_records(filepath, bounds)
+        else:
+            records = xml.records(filepath)
+        for record in records:
+            if record is None:
                 yield None
                 continue
-            attrs = e.attrib
-            if "action" in attrs and attrs["action"] == "delete": continue
-            if e.tag == "node":
-                _id = attrs["id"]
-                tags = None
-                for c in e:
-                    if c.tag == "tag":
-                        if not tags:
-                            tags = {}
-                        tags[c.get("k")] = c.get("v")
-                node = Node(float(attrs["lat"]), float(attrs["lon"]), tags)
-                if tags:
+            kind, identity, data, tags, selected = record
+            _id = str(identity)
+            if kind == "node":
+                lon, lat = data
+                node = Node(lat, lon, tags)
+                if tags and selected:
                     condition = self.checkNodeConditions(tags, node)
                     if condition:
                         self.processCondition(condition, node, _id, self.parseNode)
@@ -151,22 +130,12 @@ class Osm:
                         if not self.projection or forceExtentCalculation:
                             self.updateNodeBounds(node)
                 self.nodes[_id] = node
-            elif e.tag == "way":
-                _id = attrs["id"]
-                nodes = []
-                tags = None
-                for c in e:
-                    if c.tag == "nd":
-                        nodes.append(c.get("ref"))
-                    elif c.tag == "tag":
-                        if not tags:
-                            tags = {}
-                        tags[c.get("k")] = c.get("v")
-                way = Way(nodes, tags, self)
+            elif kind == "way":
+                way = Way([str(ref) for ref in data], tags, self)
                 if way.valid:
                     # do we need to skip the OSM <way> from storing in <self.ways>
                     skip = False
-                    if tags:
+                    if tags and selected:
                         tags["id"] = _id
                         condition = self.checkConditions(tags, way)
                         if condition:
@@ -175,27 +144,10 @@ class Osm:
                                 self.updateBounds(way)
                     if not skip:
                         self.ways[_id] = way
-            elif e.tag == "relation":
-                _id = attrs["id"]
-                members = []
-                tags = None
-                relation = None
-                for c in e:
-                    if c.tag == "member":
-                        mType = Osm.types.get( c.get("type") )
-                        mId = c.get("ref")
-                        mRole = Osm.roles.get( c.get("role") )
-                        if not (mType and mId):
-                            continue
-                        members.append((mType, mId, mRole))
-                    elif c.tag == "tag":
-                        if not tags:
-                            tags = {}
-                        k = c.get("k")
-                        v = c.get("v")
-                        tags[k] = v
-                        if k == "type":
-                            relation = Osm.relationTypes.get(v)
+            elif kind == "relation":
+                relation = Osm.relationTypes.get(tags.get("type")) if tags else None
+                members = [(Osm.types[t], str(ref), Osm.roles.get(role))
+                           for t, ref, role in data if t in Osm.types and ref is not None]
                 # skip the relation without tags
                 if relation and tags:
                     tags["id"] = _id
@@ -217,20 +169,11 @@ class Osm:
                                         relations[_id] = relation
                             else:
                                 self.app.incompleteRelations.append((relation, _id, members, tags, condition))
-            elif e.tag == "bounds":
-                # If <self.projection> isn't set,
-                # it means we need to set <self.projection> here,
-                # using <bounds> from the OSM file
+            elif kind == "bounds" and (bounds is not None or not self.projection):
+                self.minLon, self.minLat, self.maxLon, self.maxLat = data
                 if not self.projection:
-                    # also set the area extent
-                    self.minLat = float(attrs["minlat"])
-                    self.maxLat = float(attrs["maxlat"])
-                    self.minLon = float(attrs["minlon"])
-                    self.maxLon = float(attrs["maxlon"])
-                    lat = ( self.minLat + self.maxLat )/2.
-                    lon = ( self.minLon + self.maxLon )/2.
-                    self.setProjection(lat, lon)
-                    forceExtentCalculation = False
+                    self.setProjection((self.minLat + self.maxLat)/2., (self.minLon + self.maxLon)/2.)
+                forceExtentCalculation = False
         # The condition <self.firstPoint> means that the method <updateBounds(..)> was never called
         # and there was no OSM way with tags that satisfy <self.conditions>. There were
         # only incomplete relations available that satisfy <self.conditions>.

@@ -22,6 +22,7 @@ import os, math, webbrowser
 from bpy.app.handlers import persistent
 from ..app.blender import app
 from ..defs import Keys
+from ..parse.osm import is_pbf
 from ..progressive import blender as progressiveImport
 from ..threed_tiles.attribution import BlosmImportAttribution, get_copyright
 
@@ -388,7 +389,8 @@ class BLOSM_PT_Extent(bpy.types.Panel):
         layout = self.layout
         addon = context.scene.blosm
         
-        if (addon.dataType == "osm" and addon.osmSource == "server") or\
+        pbf_extent = addon.osmSource == "file" and is_pbf(addon.osmFilepath) and addon.coordinatesAsFilter
+        if (addon.dataType == "osm" and (addon.osmSource == "server" or pbf_extent)) or\
             (addon.dataType == "overlay" and not bpy.data.objects.get(addon.terrainObject)) or\
             addon.dataType == "terrain" or\
             addon.dataType == "3d-tiles":
@@ -481,6 +483,8 @@ class BLOSM_PT_Settings(bpy.types.Panel):
         box.prop(addon, "osmSource", text="Import from")
         if addon.osmSource == "file":
             box.prop(addon, "osmFilepath", text="File")
+            if is_pbf(addon.osmFilepath):
+                box.prop(addon, "coordinatesAsFilter")
         
         layout.box().prop_search(addon, "terrainObject", context.scene, "objects")
             
@@ -769,10 +773,16 @@ class BlosmProperties(bpy.types.PropertyGroup):
         default = "server"
     )
     
+    coordinatesAsFilter: bpy.props.BoolProperty(
+        name = "Filter by coordinates",
+        description = "Import features intersecting the selected extent, keeping their complete geometry",
+        default = False
+    )
+
     osmFilepath: bpy.props.StringProperty(
         name = "OpenStreetMap file",
         subtype = 'FILE_PATH',
-        description = "Path to an OpenStreetMap file for import"
+        description = "Path to a local .osm or .osm.pbf file"
     )
     
     dataType: bpy.props.EnumProperty(

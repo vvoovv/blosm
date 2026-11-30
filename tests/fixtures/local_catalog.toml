@@ -6,3 +6,8 @@ sha256 = "4c933280057fecf74ab26a077cecdf1d57e4a98e89c56b36570fa3cc6b2c903d"
 [gn2d]
 path = "gn2d/buildify_1.0.blend"
 sha256 = "d3438b0a02ca0ab8f7b790cd10fc87dbff68c668c7142044d79fade75ab5147a"
+
+# Geofabrik Andorra snapshot, OpenStreetMap contributors (ODbL).
+[andorra]
+path = "osm/andorra.osm.pbf"
+sha256 = "dfde66bb67825fb860215c40ccf9f1423ff59dd406e4b0715991466f06276e13"

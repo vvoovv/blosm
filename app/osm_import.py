@@ -20,7 +20,7 @@ import bpy
 from .blender import app
 from ..downloads import Request, DownloadError
 from ..downloads.transport import DownloadTransport
-from ..parse.osm import Osm
+from ..parse.osm import Osm, is_pbf, xml
 from ..progressive.core import Job, LazyTransport, YieldToUI
 from ..progressive.ownership import Ownership, alive
 from ..progressive import blender as driver
@@ -333,15 +333,18 @@ class OsmImport:
             from ..setup.base import setup
         self.call(lambda: setup(app, osm))
         self.call(lambda: app.createLayers(osm))
+        bounds = None
+        if app.osmSource == 'file' and is_pbf(app.osmFilepath) and app.coordinatesAsFilter:
+            bounds = (app.minLon, app.minLat, app.maxLon, app.maxLat)
         self.set_origin = not (None not in self.origin_signature and app.relativeToInitialImport)
         if not self.set_origin:
             osm.setProjection(*self.origin_signature)
         elif app.osmSource == 'server':
             osm.setProjection((app.minLat+app.maxLat)/2., (app.minLon+app.maxLon)/2.)
         flat = app.mode is app.realistic and app.forests
-        extent = flat and app.osmSource == 'file'
+        extent = flat and app.osmSource == 'file' and bounds is None
         self.phase = 'Parsing OSM'
-        yield from osm.parse_steps(app.osmFilepath, forceExtentCalculation=extent)
+        yield from osm.parse_steps(app.osmFilepath, forceExtentCalculation=extent, bounds=bounds)
         if app.loadMissingMembers and app.incompleteRelations:
             self.phase = 'Resolving missing relation members'
             extra = app.osmFileExtraName % app.osmFilepath[:-4]
@@ -363,7 +366,7 @@ class OsmImport:
                                     method='POST', body=query, retry_safe=True), part)
                                 app.loadMissingMembers = False
                                 yield from osm.parse_steps(part)
-                                for record in Osm._elements(part):
+                                for record in xml.elements(part):
                                     if record is not None:
                                         merged.write(ElementTree.tostring(record))
                                     else:

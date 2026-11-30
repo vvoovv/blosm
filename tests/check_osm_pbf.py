@@ -1,0 +1,173 @@
+"""Offline PBF regressions. Run in Blender with the standard release test arguments."""
+from pathlib import Path
+import hashlib
+import importlib
+import sqlite3
+import struct
+import sys
+import unittest
+from unittest.mock import patch
+
+import bpy
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_support import arguments, enable, meshes, real_fixture, reset, run
+from release_target import PACKAGE
+
+args = arguments()
+enable(args)
+ambient_protobuf = {k:v for k,v in sys.modules.items() if k.startswith('google.protobuf')}
+pbf = importlib.import_module(PACKAGE + '.parse.osm.pbf')
+selection = importlib.import_module(pbf.__name__ + '.selection')
+schema = importlib.import_module(pbf.__name__ + '.osmformat_pb2')
+runtime = importlib.import_module(PACKAGE + '.app.osm_import')
+andorra = real_fixture(args, 'andorra')
+
+
+def frame(kind, message):
+    body = pbf.Blob(raw=message.SerializeToString()).SerializeToString()
+    header = pbf.BlobHeader(type=kind,datasize=len(body)).SerializeToString()
+    return struct.pack('>I',len(header)) + header + body
+
+
+class PbfChecks(unittest.TestCase):
+    def test_andorra_matches_reference_xml(self):
+        # Reference digest from the matching XML snapshot, including all member
+        # roles, node coordinates, ordered refs and tags, independent of metadata.
+        digest = hashlib.sha256()
+        counts = dict(n=0, w=0, r=0)
+        for record in pbf.records(andorra):
+            if record is None or record[0] == 'bounds':
+                continue
+            kind, identity, data, tags = record
+            kind = kind[0]
+            counts[kind] += 1
+            if kind == 'n':
+                data = tuple(round(coord * 1e9) for coord in data)
+            elif kind == 'r':
+                data = tuple((t[0], ref, role) for t, ref, role in data)
+            else:
+                data = tuple(data)
+            primitive = kind, identity, data, sorted((tags or {}).items())
+            digest.update((repr(primitive) + '\n').encode())
+        self.assertEqual(counts, dict(n=501795, w=26822, r=814))
+        self.assertEqual(digest.hexdigest(), '138801330cfc746787516628b73f54444600154622c816b66b5c8e37ce0644b6')
+
+    def test_andorra_filtered_operator(self):
+        settings = reset(args)
+        settings.dataType, settings.osmSource, settings.mode = 'osm', 'file', '2D'
+        settings.osmFilepath = str(andorra)
+        settings.coordinatesAsFilter = True
+        settings.minLon, settings.minLat = 1.516, 42.498
+        settings.maxLon, settings.maxLat = 1.53, 42.513
+        settings.buildings = True
+        settings.singleObject = True
+        for layer in ('water', 'forests', 'vegetation', 'highways', 'railways'):
+            setattr(settings, layer, False)
+        with patch.object(runtime, 'DownloadTransport', side_effect=AssertionError('PBF accessed the network')):
+            self.assertEqual(bpy.ops.blosm.import_data(), {'FINISHED'})
+        face_count = sum(len(obj.data.polygons) for obj in meshes())
+        print('Andorra filtered building faces:', face_count, flush=True)
+        self.assertEqual(face_count, 537)
+        self.assertAlmostEqual(bpy.context.scene['lat'], (settings.minLat+settings.maxLat)/2)
+        self.assertAlmostEqual(bpy.context.scene['lon'], (settings.minLon+settings.maxLon)/2)
+
+    def test_andorra_whole_file(self):
+        settings = reset(args)
+        settings.dataType, settings.osmSource, settings.mode = 'osm', 'file', '2D'
+        settings.osmFilepath = str(andorra)
+        self.assertFalse(settings.coordinatesAsFilter)
+        settings.buildings = settings.singleObject = True
+        for layer in ('water', 'forests', 'vegetation', 'highways', 'railways'):
+            setattr(settings, layer, False)
+        with patch.object(runtime, 'DownloadTransport', side_effect=AssertionError('PBF accessed the network')):
+            self.assertEqual(bpy.ops.blosm.import_data(), {'FINISHED'})
+        self.assertEqual(sum(len(obj.data.polygons) for obj in meshes()), 7604)
+
+    def test_private_runtime(self):
+        backend = importlib.import_module(PACKAGE + '.lib.protobuf.internal.api_implementation')
+        self.assertEqual(backend.Type(), 'python')
+        self.assertEqual(ambient_protobuf, {k:v for k,v in sys.modules.items() if k.startswith('google.protobuf')})
+
+    def test_cancel_discards_working_index(self):
+        db = sqlite3.connect('')
+        with patch.object(selection.sqlite3, 'connect', return_value=db):
+            reader = selection.ordered_records(andorra)
+            next(reader)
+            reader.close()
+        with self.assertRaises(sqlite3.ProgrammingError):
+            db.execute('SELECT 1')
+
+    def test_dateline_way(self):
+        data = [('node',1,(179,0),None), ('node',2,(-179,0),None),
+                ('way',3,[1,2],{'highway':'primary'})]
+        for west, east, hits in ((-1,1,False), (-180,-179.5,True), (179.5,180,True)):
+            with patch.object(selection, 'records', return_value=iter(data)):
+                rows = list(selection.ordered_records('', (west,-1,east,1)))
+            self.assertEqual(any(r and r[0]=='way' for r in rows), hits)
+
+    def test_reference_geometry(self):
+        # The selection is inside the hole of a two-way outer ring and a closed
+        # inner ring. A second multipolygon shares the outer but has no hole.
+        points = {1:(-3,-3), 2:(3,-3), 3:(3,3), 4:(-3,3),
+                  5:(-2,-2), 6:(2,-2), 7:(2,2), 8:(-2,2),
+                  9:(-5,0), 10:(5,0), 11:(0,0), 12:(9,9)}
+        ways = {20:[1,2,3],21:[3,4,1],22:[5,6,7,8,5],23:[9,10],24:[1,2,3,4,1]}
+        members = [('way',20,'outer'),('way',21,'outer')]
+        data = [('relation',30,members+[('way',22,'inner')],{'type':'multipolygon'}),
+                ('relation',31,members,{'type':'multipolygon'})]
+        data += [('way',k,v,{'building':'yes'} if k == 24 else None) for k,v in ways.items()]
+        data += [('node',k,v,{'name':str(k)}) for k,v in points.items()]
+        with patch.object(selection, 'records', return_value=iter(data)):
+            selected = [r for r in selection.ordered_records('', (-1,-1,1,1)) if r]
+        ids = {kind:{r[1] for r in selected if r[0]==kind} for kind in ('node','way','relation')}
+        self.assertEqual(ids['relation'], {31})
+        self.assertEqual(ids['way'], {20,21,23,24})
+        self.assertEqual(ids['node'], {1,2,3,4,9,10,11})
+        self.assertEqual({r[1] for r in selected if r[0]=='node' and r[4]}, {11})
+
+    def test_progressive_filtered_import_keeps_scene_origin(self):
+        block = schema.PrimitiveBlock()
+        block.stringtable.s.extend([b'', b'building', b'yes'])
+        # A complete footprint around the requested area, with no node inside.
+        block.primitivegroup.add().ways.add(id=90, refs=[1,1,1,1,-3], keys=[1], vals=[2])
+        group = block.primitivegroup.add()
+        for identity, x, y in [(1,0,0), (2,20000,0), (3,20000,20000), (4,0,20000)]:
+            group.nodes.add(id=identity, lon=x, lat=y)
+        sample = args.artifacts / 'enclosing-building.osm.pbf'
+        sample.write_bytes(frame('OSMHeader', schema.HeaderBlock()) + frame('OSMData',block))
+        settings = reset(args)
+        settings.dataType, settings.osmSource, settings.mode = 'osm', 'file', '2D'
+        settings.osmFilepath = str(sample)
+        settings.buildings = settings.coordinatesAsFilter = settings.progressiveImport = True
+        settings.relativeToInitialImport = True
+        settings.minLon = settings.minLat = .0005
+        settings.maxLon = settings.maxLat = .0015
+        scene = bpy.context.scene
+        scene['lat'], scene['lon'] = .003, .004
+        session = runtime.OsmImport(bpy.context)
+        try:
+            while not session.job.done:
+                session.job.step()
+            self.assertIsNone(session.job.error)
+        finally:
+            session.finish(silent=True)
+        self.assertEqual((scene['lat'], scene['lon']), (.003, .004))
+        self.assertEqual(sum(len(obj.data.polygons) for obj in meshes()), 1)
+
+    def test_raw_and_malformed(self):
+        import io
+        header = frame('OSMHeader', schema.HeaderBlock(required_features=['OsmSchema-V0.6']))
+        block = schema.PrimitiveBlock(granularity=10, lon_offset=100, lat_offset=-20)
+        block.stringtable.s.extend([b'', b'name', b'Point'])
+        block.primitivegroup.add().nodes.add(id=7,lon=3,lat=-4,keys=[1],vals=[2])
+        encoded = frame('OSMData',block)
+        self.assertIn(('node',7,(130/1e9,-60/1e9),{'name':'Point'}), list(pbf.blocks(io.BytesIO(header+encoded))))
+        for bad in (b'', header+encoded[:-1], frame('OSMHeader',schema.HeaderBlock(required_features=['HistoricalInformation']))):
+            with self.assertRaises(ValueError):
+                list(pbf.blocks(io.BytesIO(bad)))
+        for bounds in ((1,0,-1,1), (0,1,1,1), (0,-100,1,0)):
+            with self.assertRaises(ValueError):
+                selection.validate_bounds(bounds)
+
+
+run(args, PbfChecks)

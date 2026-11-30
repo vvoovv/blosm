@@ -104,7 +104,7 @@ def main():
             if name == 'preflight':
                 for entry in catalog(args.extended):
                     osm_path(args, entry)
-                for kind in ('gpx', 'gn2d'):
+                for kind in ('gpx', 'gn2d', 'andorra'):
                     real_fixture(args, kind)
                 row['status'] = 'passed'
             else:
