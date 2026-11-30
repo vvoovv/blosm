@@ -377,27 +377,6 @@ class BLOSM_PT_Copyright(bpy.types.Panel):
         self.layout.label(text = get_copyright(context.scene.blosm))
 
 
-def draw_extent(layout, addon):
-    box = layout.box()
-    row = box.row()
-    row.alignment = "CENTER"
-    row.label(text="Extent:")
-    row = box.row(align=True)
-    row.operator("blosm.select_extent")
-    row.operator("blosm.paste_extent")
-    row.operator("blosm.extent_from_active")
-
-    split = box.split(factor=0.25)
-    split.label(text="")
-    split.split(factor=0.67).prop(addon, "maxLat")
-    row = box.row()
-    row.prop(addon, "minLon")
-    row.prop(addon, "maxLon")
-    split = box.split(factor=0.25)
-    split.label(text="")
-    split.split(factor=0.67).prop(addon, "minLat")
-
-
 class BLOSM_PT_Extent(bpy.types.Panel):
     bl_label = "Blosm"
     bl_space_type = "VIEW_3D"
@@ -409,12 +388,30 @@ class BLOSM_PT_Extent(bpy.types.Panel):
         layout = self.layout
         addon = context.scene.blosm
         
-        if (addon.dataType == "osm" and addon.osmSource == "server") or\
+        file_extent = addon.osmSource == "file" and addon.coordinatesAsFilter
+        if (addon.dataType == "osm" and (addon.osmSource == "server" or file_extent)) or\
             (addon.dataType == "overlay" and not bpy.data.objects.get(addon.terrainObject)) or\
             addon.dataType == "terrain" or\
             addon.dataType == "3d-tiles":
-            draw_extent(layout, addon)
-
+            box = layout.box()
+            row = box.row()
+            row.alignment = "CENTER"
+            row.label(text="Extent:")
+            row = box.row(align=True)
+            row.operator("blosm.select_extent")
+            row.operator("blosm.paste_extent")
+            row.operator("blosm.extent_from_active")
+            
+            split = box.split(factor=0.25)
+            split.label(text="")
+            split.split(factor=0.67).prop(addon, "maxLat")
+            row = box.row()
+            row.prop(addon, "minLon")
+            row.prop(addon, "maxLon")
+            split = box.split(factor=0.25)
+            split.label(text="")
+            split.split(factor=0.67).prop(addon, "minLat")
+        
         box = layout.box()
         if addon.dataType in ('3d-tiles', 'osm'):
             box.prop(addon, 'progressiveImport')
@@ -486,8 +483,6 @@ class BLOSM_PT_Settings(bpy.types.Panel):
         if addon.osmSource == "file":
             box.prop(addon, "osmFilepath", text="File")
             box.prop(addon, "coordinatesAsFilter")
-            if addon.coordinatesAsFilter:
-                draw_extent(layout, addon)
         
         layout.box().prop_search(addon, "terrainObject", context.scene, "objects")
             
