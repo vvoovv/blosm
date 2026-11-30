@@ -152,6 +152,29 @@ class PbfChecks(unittest.TestCase):
         self.assertEqual((scene['lat'], scene['lon']), (.003, .004))
         self.assertEqual(sum(len(obj.data.polygons) for obj in meshes()), 1)
 
+    def test_empty_extent_report(self):
+        # The untagged node produces no Blender objects in either case.
+        xml_path = args.artifacts / 'point.osm'
+        xml_path.write_text('<osm version="0.6"><node id="1" lat="0" lon="0"/></osm>')
+        block = schema.PrimitiveBlock()
+        block.stringtable.s.append(b'')
+        block.primitivegroup.add().nodes.add(id=1, lat=0, lon=0)
+        pbf_path = args.artifacts / 'point.osm.pbf'
+        pbf_path.write_bytes(frame('OSMHeader', schema.HeaderBlock()) + frame('OSMData', block))
+        for path in (xml_path, pbf_path):
+            for filtered, west, empty in ((True, 1, True), (True, -1, False), (False, 1, False)):
+                with self.subTest(path=path.name, filtered=filtered, west=west):
+                    settings = reset(args)
+                    settings.dataType, settings.osmSource, settings.mode = 'osm', 'file', '2D'
+                    settings.osmFilepath = str(path)
+                    settings.coordinatesAsFilter = filtered
+                    settings.minLon, settings.maxLon = west, 2
+                    settings.minLat, settings.maxLat = -1, 1
+                    self.assertEqual(bpy.ops.blosm.import_data(), {'FINISHED'})
+                    result = runtime.last_result
+                    self.assertEqual(result['empty_extent'], empty)
+                    self.assertEqual('intersect the selected area' in result['message'], empty)
+
     def test_xml_numeric_id_order(self):
         source = [('node', ident, (0, 0), None) for ident in ('10', '2', '1')]
         rows = selection.ordered_records(source, (-1, -1, 1, 1))

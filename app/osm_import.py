@@ -34,6 +34,8 @@ def result_message(result):
     """Keep original Blosm diagnostics visible in both import drivers."""
     if result.get('preliminary_failure') and result['errors']:
         return result['errors'][0]
+    if result['outcome'] == 'success' and result.get('empty_extent'):
+        return 'No OSM features in this file intersect the selected area.'
     message = 'OSM import %s: %s completed, %s errors.' % (
         result['outcome'], result['committed'], len(result['errors']))
     if result['errors']:
@@ -99,6 +101,7 @@ class OsmImport:
             name: getattr(entry.preferences, name, default) for name, default in defaults.items()}))}
                             if entry else {})
         self.random_state = random.getstate()
+        self.empty_extent = False
         self.phase = 'Preparing import'
         self.revision = self.committed_units = self.work_done = 0
         self.errors, self.warnings = [], []
@@ -345,6 +348,11 @@ class OsmImport:
         extent = flat and app.osmSource == 'file' and bounds is None
         self.phase = 'Parsing OSM'
         yield from osm.parse_steps(app.osmFilepath, forceExtentCalculation=extent, bounds=bounds)
+        # Intersecting ways and polygons retain their nodes even when every
+        # vertex lies outside the extent. Layer visibility is independent.
+        if bounds is not None and not osm.nodes:
+            self.empty_extent = True
+            return
         if app.loadMissingMembers and app.incompleteRelations:
             self.phase = 'Resolving missing relation members'
             extra = app.osmFileExtraName % app.osmFilepath[:-4]
@@ -506,7 +514,7 @@ class OsmImport:
         outcome = ('cancelled' if self.job.cancelled else
                    'partial' if self.errors and self.committed_units else
                    'failed' if self.errors else 'success')
-        last_result = dict(outcome=outcome, committed=self.committed_units, errors=list(self.errors),
+        last_result = dict(outcome=outcome, empty_extent=self.empty_extent, committed=self.committed_units, errors=list(self.errors),
                            preliminary_failure=outcome == 'failed' and not self.preflight_complete,
                            warnings=list(self.warnings), first_result_seconds=self.first_result,
                            max_callback_seconds=self.max_callback, elapsed_seconds=time.monotonic()-self.started)
