@@ -77,13 +77,13 @@ References: [extension manifest and packaging](https://docs.blender.org/manual/e
 [add-on migration](https://docs.blender.org/manual/en/latest/advanced/extensions/addons.html),
 [Blender add-on guidelines](https://developer.blender.org/docs/handbook/addons/guidelines/).
 
-## Local OpenStreetMap PBF files
+## Local OpenStreetMap files
 
-Choose **OpenStreetMap > Import from > file**, then select an `.osm.pbf` file.
+Choose **OpenStreetMap > Import from > file**, then select an OSM XML or `.osm.pbf` file.
 Enable **Filter by coordinates** to use the extent controls. Ways crossing the
 rectangle and areas enclosing it keep their full geometry, including holes.
 Missing geometry can only be resolved from members present in the extract.
-The importer scans the snapshot and uses temporary disk space during import.
+Filtering scans the snapshot and uses temporary disk space during import.
 It supports raw and zlib PBF blocks. Split extents crossing the date line into
 two imports and use **Relative to initial import** to align them.
 

@@ -17,7 +17,7 @@ args = arguments()
 enable(args)
 ambient_protobuf = {k:v for k,v in sys.modules.items() if k.startswith('google.protobuf')}
 pbf = importlib.import_module(PACKAGE + '.parse.osm.pbf')
-selection = importlib.import_module(pbf.__name__ + '.selection')
+selection = importlib.import_module(PACKAGE + '.parse.osm.selection')
 schema = importlib.import_module(pbf.__name__ + '.osmformat_pb2')
 runtime = importlib.import_module(PACKAGE + '.app.osm_import')
 andorra = real_fixture(args, 'andorra')
@@ -91,7 +91,7 @@ class PbfChecks(unittest.TestCase):
     def test_cancel_discards_working_index(self):
         db = sqlite3.connect('')
         with patch.object(selection.sqlite3, 'connect', return_value=db):
-            reader = selection.ordered_records(andorra)
+            reader = selection.ordered_records(pbf.records(andorra))
             next(reader)
             reader.close()
         with self.assertRaises(sqlite3.ProgrammingError):
@@ -101,8 +101,7 @@ class PbfChecks(unittest.TestCase):
         data = [('node',1,(179,0),None), ('node',2,(-179,0),None),
                 ('way',3,[1,2],{'highway':'primary'})]
         for west, east, hits in ((-1,1,False), (-180,-179.5,True), (179.5,180,True)):
-            with patch.object(selection, 'records', return_value=iter(data)):
-                rows = list(selection.ordered_records('', (west,-1,east,1)))
+            rows = list(selection.ordered_records(data, (west,-1,east,1)))
             self.assertEqual(any(r and r[0]=='way' for r in rows), hits)
 
     def test_reference_geometry(self):
@@ -117,8 +116,7 @@ class PbfChecks(unittest.TestCase):
                 ('relation',31,members,{'type':'multipolygon'})]
         data += [('way',k,v,{'building':'yes'} if k == 24 else None) for k,v in ways.items()]
         data += [('node',k,v,{'name':str(k)}) for k,v in points.items()]
-        with patch.object(selection, 'records', return_value=iter(data)):
-            selected = [r for r in selection.ordered_records('', (-1,-1,1,1)) if r]
+        selected = [r for r in selection.ordered_records(data, (-1,-1,1,1)) if r]
         ids = {kind:{r[1] for r in selected if r[0]==kind} for kind in ('node','way','relation')}
         self.assertEqual(ids['relation'], {31})
         self.assertEqual(ids['way'], {20,21,23,24})
@@ -153,6 +151,32 @@ class PbfChecks(unittest.TestCase):
             session.finish(silent=True)
         self.assertEqual((scene['lat'], scene['lon']), (.003, .004))
         self.assertEqual(sum(len(obj.data.polygons) for obj in meshes()), 1)
+
+    def test_xml_numeric_id_order(self):
+        source = [('node', ident, (0, 0), None) for ident in ('10', '2', '1')]
+        rows = selection.ordered_records(source, (-1, -1, 1, 1))
+        self.assertEqual([row[1] for row in rows if row and row[0] == 'node'], ['1', '2', '10'])
+
+    def test_xml_extent_toggle(self):
+        # A building enclosing the extent and a second building outside it.
+        sample = args.artifacts / 'extent.osm'
+        nodes = [(1,0,0),(2,.002,0),(3,.002,.002),(4,0,.002),
+                 (5,.01,0),(6,.012,0),(7,.012,.002),(8,.01,.002)]
+        sample.write_text('<osm version="0.6">' + ''.join(
+            f'<node id="{i}" lon="{x}" lat="{y}"/>' for i,x,y in nodes) + ''.join(
+            f'<way id="{first}">' + ''.join(f'<nd ref="{i}"/>' for i in
+                (first, first+1, first+2, first+3, first)) + '<tag k="building" v="yes"/></way>'
+            for first in (1,5)) + '</osm>')
+        for filtered, expected in ((True,1), (False,2)):
+            settings = reset(args)
+            settings.dataType, settings.osmSource, settings.mode = 'osm', 'file', '2D'
+            settings.osmFilepath = str(sample)
+            settings.buildings = settings.singleObject = True
+            settings.coordinatesAsFilter = filtered
+            settings.minLat = settings.minLon = .0005
+            settings.maxLat = settings.maxLon = .0015
+            self.assertEqual(bpy.ops.blosm.import_data(), {'FINISHED'})
+            self.assertEqual(sum(len(obj.data.polygons) for obj in meshes()), expected)
 
     def test_raw_and_malformed(self):
         import io

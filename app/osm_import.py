@@ -20,7 +20,7 @@ import bpy
 from .blender import app
 from ..downloads import Request, DownloadError
 from ..downloads.transport import DownloadTransport
-from ..parse.osm import Osm, is_pbf, xml
+from ..parse.osm import Osm, xml
 from ..progressive.core import Job, LazyTransport, YieldToUI
 from ..progressive.ownership import Ownership, alive
 from ..progressive import blender as driver
@@ -334,7 +334,7 @@ class OsmImport:
         self.call(lambda: setup(app, osm))
         self.call(lambda: app.createLayers(osm))
         bounds = None
-        if app.osmSource == 'file' and is_pbf(app.osmFilepath) and app.coordinatesAsFilter:
+        if app.osmSource == 'file' and app.coordinatesAsFilter:
             bounds = (app.minLon, app.minLat, app.maxLon, app.maxLat)
         self.set_origin = not (None not in self.origin_signature and app.relativeToInitialImport)
         if not self.set_origin:

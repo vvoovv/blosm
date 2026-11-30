@@ -1,11 +1,8 @@
-"""Stage a snapshot on disk so references can precede their geometry in the PBF."""
+"""Stage a snapshot on disk so references can precede their geometry in the extract."""
 from contextlib import closing
 from collections import defaultdict
 import json
 import sqlite3
-
-from . import records
-
 
 def validate_bounds(bounds):
     west, south, east, north = bounds
@@ -76,14 +73,14 @@ def filled(tags):
             tags.get('waterway') == 'riverbank')
 
 
-def stage(db, filepath, bounds):
+def stage(db, records, bounds):
     db.executescript("""
-        CREATE TABLE nodes(id INTEGER PRIMARY KEY, x REAL, y REAL, tags TEXT, hit INTEGER, needed INTEGER);
-        CREATE TABLE ways(id INTEGER PRIMARY KEY, refs TEXT, tags TEXT, hit INTEGER, needed INTEGER,
-                          crossed INTEGER, odd INTEGER, first INTEGER, last INTEGER);
-        CREATE TABLE relations(id INTEGER PRIMARY KEY, members TEXT, tags TEXT);
+        CREATE TABLE nodes(id PRIMARY KEY, x REAL, y REAL, tags TEXT, hit INTEGER, needed INTEGER) WITHOUT ROWID;
+        CREATE TABLE ways(id PRIMARY KEY, refs TEXT, tags TEXT, hit INTEGER, needed INTEGER,
+                          crossed INTEGER, odd INTEGER, first, last) WITHOUT ROWID;
+        CREATE TABLE relations(id PRIMARY KEY, members TEXT, tags TEXT) WITHOUT ROWID;
     """)
-    for i, record in enumerate(records(filepath)):
+    for i, record in enumerate(records):
         if record is None or i % 1024 == 0:
             yield None
         if record is None:
@@ -171,7 +168,7 @@ def select_relations(db):
     return selected
 
 
-def ordered_records(filepath, bounds=None):
+def ordered_records(records, bounds=None):
     """Yield nodes, ways and relations, plus periodic checkpoints for cancellation."""
     if bounds is not None:
         validate_bounds(bounds)
@@ -179,7 +176,7 @@ def ordered_records(filepath, bounds=None):
     # An unnamed temporary SQLite file is private to this import. SQLite removes
     # it when the generator completes, fails or is closed by the import scheduler.
     with closing(sqlite3.connect('')) as db:
-        yield from stage(db, filepath, bounds)
+        yield from stage(db, records, bounds)
         relations = set()
         if bounds is not None:
             yield from select_ways(db, bounds)
@@ -189,15 +186,18 @@ def ordered_records(filepath, bounds=None):
                 if i % 128 == 0:
                     yield None
         where = '' if bounds is None else ' WHERE needed=1'
-        for i, (identity, x, y, tags, hit) in enumerate(db.execute('SELECT id,x,y,tags,hit FROM nodes' + where)):
+        # XML identifiers are strings. Emit both formats in numeric OSM ID order
+        # so Blender constructs and tessellates geometry in the same sequence.
+        order = ' ORDER BY CAST(id AS INTEGER), id' if bounds is not None else ''
+        for i, (identity, x, y, tags, hit) in enumerate(db.execute('SELECT id,x,y,tags,hit FROM nodes' + where + order)):
             yield 'node', identity, (x,y), json.loads(tags) if tags else None, bool(hit)
             if i % 1024 == 0:
                 yield None
-        for i, (identity, refs, tags, hit) in enumerate(db.execute('SELECT id,refs,tags,hit FROM ways' + where)):
+        for i, (identity, refs, tags, hit) in enumerate(db.execute('SELECT id,refs,tags,hit FROM ways' + where + order)):
             yield 'way', identity, json.loads(refs), json.loads(tags) if tags else None, bounds is None or hit
             if i % 128 == 0:
                 yield None
-        for i, (identity, members, tags) in enumerate(db.execute('SELECT * FROM relations')):
+        for i, (identity, members, tags) in enumerate(db.execute('SELECT * FROM relations' + order)):
             if bounds is None or identity in relations:
                 yield 'relation', identity, json.loads(members), json.loads(tags) if tags else None, True
             if i % 128 == 0:

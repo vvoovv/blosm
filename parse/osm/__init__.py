@@ -106,12 +106,18 @@ class Osm:
         relations = self.relations
         
         bounds = kwargs.get("bounds")
-        if is_pbf(filepath):
-            from .pbf.selection import ordered_records
-            self.app.loadMissingMembers = False
-            records = ordered_records(filepath, bounds)
+        binary = is_pbf(filepath)
+        if binary:
+            from .pbf import records as read_records
         else:
-            records = xml.records(filepath)
+            read_records = xml.records
+        source = read_records(filepath)
+        if binary or bounds is not None:
+            from .selection import ordered_records
+            self.app.loadMissingMembers = False
+            records = ordered_records(source, bounds)
+        else:
+            records = ((*record, True) if record is not None else None for record in source)
         for record in records:
             if record is None:
                 yield None

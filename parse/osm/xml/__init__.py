@@ -66,4 +66,4 @@ def records(filepath):
         else:
             continue
         tags = {item.get('k'): item.get('v') for item in element if item.tag == 'tag'} or None
-        yield kind, element.get('id'), geometry, tags, True
+        yield kind, element.get('id'), geometry, tags
