@@ -165,6 +165,9 @@ class PbfChecks(unittest.TestCase):
             for filtered, west, empty in ((True, 1, True), (True, -1, False), (False, 1, False)):
                 with self.subTest(path=path.name, filtered=filtered, west=west):
                     settings = reset(args)
+                    if empty:
+                        # Reproduce the first import in a fresh Blender session.
+                        vars(runtime.app).pop('terrain', None)
                     settings.dataType, settings.osmSource, settings.mode = 'osm', 'file', '2D'
                     settings.osmFilepath = str(path)
                     settings.coordinatesAsFilter = filtered

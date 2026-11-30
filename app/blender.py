@@ -184,6 +184,8 @@ class BlenderApp(BaseApp):
             return self.validateAssetsDirContent(context, settings=settings, preferences=prefs)
 
     def initOsm(self, op, context, defer_download=False, settings=None, preferences=None):
+        # Empty extents and cancellations can reach cleanup before setTerrain.
+        self.terrain = None
         super().initOsm()
 
         addonName = self.addonName
