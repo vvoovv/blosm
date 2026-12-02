@@ -1,0 +1,291 @@
+"""Regional import regressions through Blender's operator and the regional planner."""
+from contextlib import ExitStack
+import importlib
+import io
+import json
+from pathlib import Path
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+from types import SimpleNamespace
+
+import bpy
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_support import arguments, enable, meshes, real_fixture, reset, run
+from release_target import PACKAGE
+
+args = arguments()
+enable(args)
+geo = importlib.import_module(PACKAGE + '.app.geofabrik')
+runtime = importlib.import_module(PACKAGE + '.app.osm_import')
+pbf = importlib.import_module(PACKAGE + '.parse.osm.pbf')
+schema = importlib.import_module(pbf.__name__ + '.osmformat_pb2')
+selection = importlib.import_module(PACKAGE + '.parse.osm.selection')
+worker = importlib.import_module(PACKAGE + '.downloads.worker')
+
+
+def rectangle(w, s, e, n):
+    return [[w,s], [e,s], [e,n], [w,n], [w,s]]
+
+
+def region(identity, *polygons):
+    url = 'https://download.geofabrik.de/' + identity + '-latest.osm.pbf'
+    return dict(properties=dict(id=identity, urls=dict(pbf=url)),
+                geometry=dict(type='MultiPolygon', coordinates=polygons))
+
+
+def catalog(*features):
+    return json.dumps(dict(type='FeatureCollection', features=features)).encode()
+
+
+def frame(kind, value):
+    body = pbf.Blob(raw=value.SerializeToString()).SerializeToString()
+    header = pbf.BlobHeader(type=kind, datasize=len(body)).SerializeToString()
+    return struct.pack('>I', len(header)) + header + body
+
+
+def extract(ids, conflicting=False):
+    block = schema.PrimitiveBlock()
+    block.stringtable.s.extend([b'', b'building', b'yes', b'type', b'multipolygon', b'outer'])
+    group = block.primitivegroup.add()
+    coords = [(0,0), (20000,0), (20000,20000), (0,20000)]
+    for i in ids:
+        x, y = coords[i-1]
+        group.nodes.add(id=i, lon=x+int(conflicting), lat=y)
+    # Both files contain the same way and relation. Neither file alone has
+    # every referenced node. Node, way, and relation deliberately share ID 1.
+    group.ways.add(id=1, refs=[1,1,1,1,-3])
+    group.relations.add(id=1, keys=[1,3], vals=[2,4], roles_sid=[5], memids=[1], types=[1])
+    return frame('OSMHeader', schema.HeaderBlock()) + frame('OSMData', block)
+
+
+class RegionalChecks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=args.artifacts)
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        prefs = bpy.context.preferences.addons[PACKAGE].preferences
+        previous = prefs.dataDir
+        self.addCleanup(setattr, prefs, 'dataDir', previous)
+        prefs.dataDir = str(self.root)
+        self.cache = self.root / 'osm/geofabrik'
+        self.cache.mkdir(parents=True)
+        self.west = region('west', [rectangle(-1,-1,.001,1)])
+        self.east = region('east', [rectangle(.001,-1,1,1)])
+        self.bounds = (.0005,.0005,.0015,.0015)
+
+    def plan(self, features, bounds):
+        index = self.cache / 'index.sqlite'
+        list(geo.build_index(index, catalog(*features)))
+        return [p.name for p, _ in geo.coverage(index, self.cache / 'pbf', bounds)]
+
+    def configure(self, bounds):
+        settings = reset(args)
+        settings.dataType, settings.osmSource, settings.mode = 'osm', 'extracts', '2D'
+        settings.minLon, settings.minLat, settings.maxLon, settings.maxLat = bounds
+        settings.buildings = settings.singleObject = True
+        for layer in ('water','forests','vegetation','highways','railways'):
+            setattr(settings, layer, False)
+
+    def test_exact_coverage(self):
+        shell = rectangle(-2,-2,2,2)
+        hole = rectangle(-1,-1,1,1)
+        island = rectangle(5,5,6,6)
+        donut = region('donut', [shell,hole], [island])
+        self.assertEqual(self.plan([donut], (5.2,5.2,5.6,5.6)), ['donut.osm.pbf'])
+        for bounds in [(-.1,-.1,.1,.1), (2,2,3,3), (0,0,3,3)]:
+            with self.assertRaisesRegex(ValueError, 'entire selected area'):
+                self.plan([donut], bounds)
+        # Parent extends slightly past the child, then a neighboring extract covers
+        # that extension. Retain the smaller child in the final download plan.
+        child = region('child', [rectangle(0,0,1,1)])
+        larger = region('larger', [rectangle(0,0,1.1,1)])
+        neighbor = region('neighbor', [rectangle(1,0,3,1)])
+        self.assertEqual(self.plan([larger,neighbor,child], (.1,.1,2.1,.9)),
+                         ['child.osm.pbf', 'neighbor.osm.pbf'])
+        self.assertEqual(set(self.plan([self.west,self.east], self.bounds)),
+                         {'west.osm.pbf', 'east.osm.pbf'})
+        parent = region('parent', [rectangle(-2,-2,2,2)])
+        cache = self.cache / 'pbf'
+        cache.mkdir()
+        (cache / 'parent.osm.pbf').touch()
+        self.assertEqual(self.plan([self.west,self.east,parent], self.bounds), ['parent.osm.pbf'])
+
+    def test_names_and_atomic_index(self):
+        self.assertEqual(geo.filename('us/georgia'), 'us_georgia.osm.pbf')
+        self.assertEqual(geo.filename('georgia'), 'georgia.osm.pbf')
+        self.plan([self.west,self.east], self.bounds)
+        for identity in ('../west', 'us_georgia', 'foo\\bar'):
+            with self.assertRaises(ValueError):
+                self.plan([region(identity, [rectangle(0,0,1,1)])], self.bounds)
+        self.assertEqual([p.name for p in self.cache.iterdir()], ['index.sqlite'])
+
+    def test_operator_cold_and_offline_overlap(self):
+        data = {'west': extract((1,2,3)), 'east': extract((1,3,4))}
+        seen = []
+        index_data = catalog(self.west, self.east)
+
+        class Transport:
+            def __init__(self, max_requests):
+                self.max_requests, self.reply = max_requests, None
+
+            def submit(self, request):
+                seen.append(request)
+                if request.url == geo.INDEX_URL:
+                    result = index_data
+                else:
+                    content = data[Path(request.url).name.split('-')[0]]
+                    if request.method == 'HEAD':
+                        result = str(len(content)).encode()
+                    else:
+                        Path(request.destination).write_bytes(content)
+                        result = b''
+                self.reply = len(seen), result, None
+                return len(seen)
+
+            def poll(self):
+                reply, self.reply = self.reply, None
+                return reply
+
+            def close(self):
+                pass
+        for mode in ('cold', 'mixed', 'offline'):
+            self.configure(self.bounds)
+            if mode == 'mixed':
+                (self.cache / 'pbf/west.osm.pbf').unlink()
+            transport = Mock(side_effect=AssertionError('cache used network')) if mode == 'offline' else Transport
+            with patch.object(runtime, 'DownloadTransport', transport):
+                self.assertEqual(bpy.ops.blosm.import_data(), {'FINISHED'})
+            self.assertEqual(sum(len(obj.data.polygons) for obj in meshes()), 1)
+        self.assertEqual([r.method for r in seen], ['GET','HEAD','HEAD','GET','GET','HEAD','GET'])
+        self.assertEqual(sorted(p.name for p in (self.cache/'pbf').iterdir()), ['east.osm.pbf','west.osm.pbf'])
+
+    def test_failed_or_cancelled_download_does_not_publish(self):
+        self.plan([self.west,self.east], self.bounds)
+        for malformed in (False, True):
+            self.configure(self.bounds)
+            session = runtime.OsmImport(bpy.context)
+            steps = session.steps()
+            try:
+                reply = None
+                while True:
+                    command = steps.send(reply)
+                    reply = None
+                    if not isinstance(command, geo.Request):
+                        continue
+                    if command.method == 'HEAD':
+                        reply = b'20'
+                    else:
+                        Path(command.destination).write_bytes(extract((1,2,3))[:-1])
+                        if not malformed:
+                            break
+            except ValueError as exc:
+                self.assertTrue(malformed)
+                self.assertIn('Truncated', str(exc))
+            finally:
+                steps.close()
+                session.cancel()
+                session.finish(silent=True)
+            self.assertEqual(list((self.cache/'pbf').iterdir()), [])
+
+    def test_database_retry_and_cancel(self):
+        self.plan([self.west,self.east], self.bounds)
+        directory = self.cache / 'pbf'
+        directory.mkdir()
+        (directory/'west.osm.pbf').write_bytes(extract((1,2,3)))
+        (directory/'east.osm.pbf').write_bytes(extract((1,3,4)))
+        for accept in (False, True):
+            self.configure(self.bounds)
+            bpy.context.scene.blosm.osmSource = 'server'
+            session = runtime.OsmImport(bpy.context)
+            steps = session.steps()
+            ui = Mock(wraps=bpy)
+            ui.context = bpy.context
+            ui.app = SimpleNamespace(background=False, handlers=bpy.app.handlers)
+            ui.path = bpy.path
+            def confirm(*_):
+                yield 'confirmation'
+            with patch.object(runtime, 'bpy', ui), patch.object(session, 'confirm', confirm):
+                try:
+                    while not isinstance(next(steps), geo.Request):
+                        pass
+                    error = HTTPError('https://example.invalid', 429, 'Busy', {}, io.BytesIO())
+                    self.assertEqual(steps.throw(error), 'confirmation')
+                    self.assertEqual(bpy.context.scene.blosm.osmSource, 'server')
+                    if accept:
+                        for command in steps:
+                            self.assertNotIsInstance(command, geo.Request)
+                        self.assertEqual(bpy.context.scene.blosm.osmSource, 'extracts')
+                        self.assertEqual(sum(len(obj.data.polygons) for obj in meshes()), 1)
+                finally:
+                    steps.close()
+                    session.cancel()
+                    session.finish(silent=True)
+        for status, body, expected in [(400,b'too many nodes',True), (400,b'invalid query',False),
+                                       (401,b'',False), (503,b'',True)]:
+            self.assertEqual(runtime.offer_extracts(HTTPError('',status,'',{},io.BytesIO(body))), expected)
+
+    def test_conflicting_duplicates_in_either_order(self):
+        a, b = extract((1,2,3)), extract((1,3,4), conflicting=True)
+        merged = (r for content in (a, extract((1,3,4))) for r in pbf.blocks(io.BytesIO(content)))
+        keys = [(r[0],r[1]) for r in selection.ordered_records(merged, self.bounds, merge=True) if r and r[0]!='bounds']
+        self.assertEqual(keys, [('node',1),('node',2),('node',3),('node',4),('way',1),('relation',1)])
+        for first, second in [(a,b),(b,a)]:
+            records = (r for content in (first,second) for r in pbf.blocks(io.BytesIO(content)))
+            with self.assertRaisesRegex(ValueError, 'Conflicting copies of OSM node 1'):
+                list(selection.ordered_records(records, self.bounds, merge=True))
+        for kind, a, b in [('way',[1,2],[2,1]), ('relation',[('way',1,'outer')],[('way',2,'outer')])]:
+            tags = {'type':'multipolygon'}
+            with self.assertRaisesRegex(ValueError, f'OSM {kind} 1'):
+                list(selection.ordered_records([(kind,1,a,tags),(kind,1,b,tags)], self.bounds, merge=True))
+
+    def test_size_consent_and_partial_cleanup(self):
+        list(geo.build_index(self.cache / 'index.sqlite', catalog(self.west)))
+        class Session:
+            def confirm(self, title, detail, action):
+                yield detail
+        for response, text in [(b'null', 'unknown'), (b'1200000000', '1.20 GB')]:
+            temporary_files = ExitStack()
+            self.addCleanup(temporary_files.close)
+            job = geo.acquire(Session(), self.cache, (-.5,0,-.4,.1), temporary_files)
+            self.assertIsNone(next(job))
+            self.assertEqual(next(job).method, 'HEAD')
+            self.assertIn(text, job.send(response))
+            request = job.send(None)
+            self.assertTrue(request.destination.endswith('.part'))
+            Path(request.destination).write_bytes(b'partial')
+            job.close()
+            temporary_files.close()
+            self.assertEqual(list((self.cache/'pbf').iterdir()), [])
+
+    def test_worker_stream_size_and_truncation(self):
+        path = self.root / 'stream.part'
+        path.write_bytes(b'old bytes')
+        job = dict(destination=str(path), expected_size=4)
+        for data, length, error in [(b'abcd',4,None), (b'abc',4,'Incomplete'), (b'abcde',5,'changed')]:
+            response = io.BytesIO(data)
+            response.headers = {'Content-Length':str(length)}
+            if error:
+                with self.assertRaisesRegex(worker.Failure, error):
+                    worker.stream_response(response, job, SimpleNamespace(check=lambda: 10))
+            else:
+                worker.stream_response(response, job, SimpleNamespace(check=lambda: 10))
+                self.assertEqual(path.read_bytes(), data)
+
+    def test_andorra_from_cache(self):
+        bounds = (1.516,42.498,1.53,42.513)
+        self.plan([region('andorra', [rectangle(1,42,2,43)])], bounds)
+        directory = self.cache / 'pbf'
+        directory.mkdir()
+        shutil.copyfile(real_fixture(args, 'andorra'), directory / 'andorra.osm.pbf')
+        self.configure(bounds)
+        with patch.object(runtime, 'DownloadTransport', side_effect=AssertionError('cached Andorra used network')):
+            self.assertEqual(bpy.ops.blosm.import_data(), {'FINISHED'})
+        self.assertEqual(sum(len(obj.data.polygons) for obj in meshes()), 537)
+
+
+run(args, RegionalChecks)

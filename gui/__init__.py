@@ -389,7 +389,7 @@ class BLOSM_PT_Extent(bpy.types.Panel):
         addon = context.scene.blosm
         
         file_extent = addon.osmSource == "file" and addon.coordinatesAsFilter
-        if (addon.dataType == "osm" and (addon.osmSource == "server" or file_extent)) or\
+        if (addon.dataType == "osm" and (addon.osmSource != "file" or file_extent)) or\
             (addon.dataType == "overlay" and not bpy.data.objects.get(addon.terrainObject)) or\
             addon.dataType == "terrain" or\
             addon.dataType == "3d-tiles":
@@ -479,7 +479,8 @@ class BLOSM_PT_Settings(bpy.types.Panel):
         mode3dRealistic = _has3dRealistic and addon.mode == "3Drealistic"
         
         box = layout.box()
-        box.prop(addon, "osmSource", text="Import from")
+        box.label(text="Import from")
+        box.column(align=True).prop(addon, "osmSource", expand=True)
         if addon.osmSource == "file":
             box.prop(addon, "osmFilepath", text="File")
             box.prop(addon, "coordinatesAsFilter")
@@ -764,10 +765,11 @@ class BlosmProperties(bpy.types.PropertyGroup):
     osmSource: bpy.props.EnumProperty(
         name = "Import OpenStreetMap from",
         items = (
-            ("server", "server", "remote server"),
-            ("file", "file", "file on the local disk")
+            ("server", "Database server", "Request the selected area from an OpenStreetMap database server", 0),
+            ("extracts", "Regional extracts", "Use regional files from the local cache and download missing files from the Geofabrik file server", 2),
+            ("file", "Local file", "Import an OSM XML or PBF file from disk", 1)
         ),
-        description = "From where to import OpenStreetMap data: remote server or a file on the local disk",
+        description = "Source of OpenStreetMap data",
         default = "server"
     )
     

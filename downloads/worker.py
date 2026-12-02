@@ -5,6 +5,7 @@ closing IPC: live network threads must not keep a disconnected helper alive.
 """
 from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
+import errno
 import gzip
 import http.client
 import io
@@ -224,8 +225,15 @@ def make_opener(deadline, verify_tls):
         def https_open(self, req):
             return self.do_open(HTTPSConnection, req, context=self._context)
 
+    class RedirectHandler(request.HTTPRedirectHandler):
+        def redirect_request(self, req, *args):
+            redirected = super().redirect_request(req, *args)
+            if redirected is not None and req.get_method() == 'HEAD':
+                redirected.method = 'HEAD'
+            return redirected
+
     ctx = ssl.create_default_context() if verify_tls else ssl._create_unverified_context()
-    return request.build_opener(HTTPHandler(), HTTPSHandler(context=ctx))
+    return request.build_opener(HTTPHandler(), HTTPSHandler(context=ctx), RedirectHandler())
 
 
 def read_body(response, limit, deadline, *, complete=True):
@@ -248,6 +256,43 @@ def read_body(response, limit, deadline, *, complete=True):
     if len(content) <= limit and expected is not None and len(content) < int(expected):
         raise Failure('incomplete_response', 'Incomplete HTTP response (%s of %s bytes)' % (len(content), expected))
     return bytes(content[:limit])
+
+
+def open_partial(path):
+    # The parent owns this pre-created file and must be able to unlink it on
+    # cancellation, including while the helper is shutting down on Windows.
+    if os.name == 'nt':
+        import _winapi
+        import msvcrt
+        # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        handle = _winapi.CreateFile(path, _winapi.GENERIC_WRITE, 7, 0, _winapi.OPEN_EXISTING, 0, 0)
+        return os.fdopen(msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY), 'wb')
+    return open(path, 'r+b')
+
+
+def stream_response(response, job, deadline):
+    expected = job.get('expected_size')
+    length = response.headers.get('Content-Length')
+    if length is not None:
+        length = int(length)
+        if expected is not None and expected != length:
+            raise Failure('size_changed', 'Extract size changed. Retry the import to check the download size.')
+        expected = length
+    count = 0
+    with open_partial(job['destination']) as target:
+        target.truncate(0)
+        while True:
+            deadline.check()
+            chunk = response.read1(256 * 1024)
+            if not chunk:
+                break
+            count += len(chunk)
+            if expected is not None and count > expected:
+                raise Failure('size_changed', 'Extract exceeds the expected download size')
+            target.write(chunk)
+    if expected is not None and count != expected:
+        raise Failure('incomplete_response', 'Incomplete regional extract download')
+    return b''
 
 
 def auth_failure(job, status, body):
@@ -294,7 +339,13 @@ def perform(job, max_bytes, gate, deadline, attempts):
                 with opener.open(request.Request(url, headers=headers,
                         data=job.get('body', '').encode('utf-8') if job.get('method') == 'POST' else None,
                         method=job.get('method', 'GET')), timeout=min(30., deadline.check())) as response:
-                    content = read_body(response, max_bytes, deadline)
+                    if job.get('method') == 'HEAD':
+                        length = response.headers.get('Content-Length')
+                        content = json.dumps(int(length) if length and length.isdecimal() else None).encode()
+                    elif job.get('destination'):
+                        content = stream_response(response, job, deadline)
+                    else:
+                        content = read_body(response, max_bytes, deadline)
                 break
             except Failure as exc:
                 # Restart the complete GET; never append a new attempt to partial
@@ -324,6 +375,9 @@ def perform(job, max_bytes, gate, deadline, attempts):
                                   body=body, auth_failed=denied)
             except (error.URLError, OSError, http.client.HTTPException) as exc:
                 deadline.check()
+                if job.get('destination') and getattr(exc, 'errno', None) in (
+                        errno.ENOSPC, errno.EACCES, errno.ENOENT, errno.EROFS):
+                    raise Failure('cache_error', 'Cannot write regional extract: ' + exc.strerror) from None
                 reason = exc.reason if isinstance(exc, error.URLError) else exc
                 if isinstance(reason, ssl.SSLCertVerificationError):
                     raise Failure('tls_error', 'TLS certificate verification failed') from None

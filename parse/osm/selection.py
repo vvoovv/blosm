@@ -73,30 +73,51 @@ def filled(tags):
             tags.get('waterway') == 'riverbank')
 
 
-def stage(db, records, bounds):
+def stage(db, records, bounds, merge):
     db.executescript("""
         CREATE TABLE nodes(id PRIMARY KEY, x REAL, y REAL, tags TEXT, hit INTEGER, needed INTEGER) WITHOUT ROWID;
         CREATE TABLE ways(id PRIMARY KEY, refs TEXT, tags TEXT, hit INTEGER, needed INTEGER,
                           crossed INTEGER, odd INTEGER, first, last) WITHOUT ROWID;
         CREATE TABLE relations(id PRIMARY KEY, members TEXT, tags TEXT) WITHOUT ROWID;
     """)
+    fields = {'node': 'id,x,y,tags,hit,needed', 'way': 'id,refs,tags', 'relation': 'id,members,tags'}
+    inserts, lookups = {}, {}
+    for kind, columns in fields.items():
+        placeholders = ','.join('?' for _ in columns.split(','))
+        inserts[kind] = f'INSERT INTO {kind}s({columns}) VALUES ({placeholders})'
+        if merge:
+            inserts[kind] += ' ON CONFLICT(id) DO NOTHING'
+            lookups[kind] = f'SELECT {columns} FROM {kind}s WHERE id=?'
     for i, record in enumerate(records):
         if record is None or i % 1024 == 0:
             yield None
         if record is None:
             continue
         kind, identity, data, tags = record
-        encoded = json.dumps(tags) if tags else None
+        encoded = json.dumps(tags, sort_keys=merge) if tags else None
         if kind == 'node':
             hit = bounds is None or inside(data, bounds)
-            db.execute('INSERT INTO nodes VALUES (?,?,?,?,?,?)', (identity, *data, encoded, hit, hit))
+            values = (identity, *data, encoded, hit, hit)
         elif kind == 'way':
-            db.execute('INSERT INTO ways(id,refs,tags) VALUES (?,?,?)', (identity, json.dumps(data), encoded))
+            values = (identity, json.dumps(data), encoded)
         elif kind == 'relation':
-            if bounds is None or tags and tags.get('type') in ('multipolygon', 'boundary', 'building'):
-                db.execute('INSERT INTO relations VALUES (?,?,?)', (identity, json.dumps(data), encoded))
-        elif kind == 'bounds' and bounds is None:
-            yield (*record, True)
+            if not merge and bounds is not None and not (tags and tags.get('type') in ('multipolygon', 'boundary', 'building')):
+                continue
+            values = (identity, json.dumps(data), encoded)
+        else:
+            if kind == 'bounds' and bounds is None:
+                yield (*record, True)
+            continue
+
+        if not db.execute(inserts[kind], values).rowcount:
+            previous = db.execute(lookups[kind], (identity,)).fetchone()
+            if previous != values:
+                raise ValueError(f'Conflicting copies of OSM {kind} {identity}. '
+                                 'Refresh the regional extracts together and retry.')
+
+    if merge and bounds is not None:
+        db.execute("""DELETE FROM relations WHERE coalesce(json_extract(tags, '$.type'), '')
+                      NOT IN ('multipolygon', 'boundary', 'building')""")
 
 
 def select_ways(db, bounds):
@@ -168,7 +189,7 @@ def select_relations(db):
     return selected
 
 
-def ordered_records(records, bounds=None):
+def ordered_records(records, bounds=None, *, merge=False):
     """Yield nodes, ways and relations, plus periodic checkpoints for cancellation."""
     if bounds is not None:
         validate_bounds(bounds)
@@ -176,7 +197,7 @@ def ordered_records(records, bounds=None):
     # An unnamed temporary SQLite file is private to this import. SQLite removes
     # it when the generator completes, fails or is closed by the import scheduler.
     with closing(sqlite3.connect('')) as db:
-        yield from stage(db, records, bounds)
+        yield from stage(db, records, bounds, merge)
         relations = set()
         if bounds is not None:
             yield from select_ways(db, bounds)

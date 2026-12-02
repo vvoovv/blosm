@@ -18,6 +18,8 @@ class Request:
     method: str = 'GET'
     body: str = ''
     retry_safe: bool = False
+    destination: str = ''
+    expected_size: int | None = None
 
 
 class DownloadError(RuntimeError):

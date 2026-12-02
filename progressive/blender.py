@@ -214,6 +214,35 @@ class BLOSM_OT_CancelProgressive(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class BLOSM_OT_ConfirmExtracts(bpy.types.Operator):
+    bl_idname = 'blosm.confirm_extracts'
+    bl_label = 'Regional extracts'
+    bl_options = {'INTERNAL'}
+    title: bpy.props.StringProperty()
+    detail: bpy.props.StringProperty()
+    action: bpy.props.StringProperty()
+
+    def invoke(self, context, event):
+        if active is None:
+            return {'CANCELLED'}
+        self.session = active.adapter
+        return context.window_manager.invoke_props_dialog(
+            self, width=480, title=self.title, confirm_text=self.action)
+
+    def draw(self, context):
+        for line in self.detail.splitlines():
+            self.layout.label(text=line)
+
+    def execute(self, context):
+        if active is not None and active.adapter is self.session:
+            self.session.confirmed = True
+        return {'FINISHED'}
+
+    def cancel(self, context):
+        if active is not None and active.adapter is self.session:
+            self.session.cancel()
+
+
 class BLOSM_OT_ProgressiveCheckpoint(bpy.types.Operator):
     bl_idname = 'blosm.progressive_checkpoint'
     bl_label = 'Blosm progressive import'
@@ -243,6 +272,7 @@ class BLOSM_OT_ProgressiveReport(bpy.types.Operator):
 
 def register():
     from .ownership import discard_pending_history
+    bpy.utils.register_class(BLOSM_OT_ConfirmExtracts)
     bpy.utils.register_class(BLOSM_OT_CancelProgressive)
     bpy.utils.register_class(BLOSM_OT_ProgressiveCheckpoint)
     bpy.utils.register_class(BLOSM_OT_ProgressiveReport)
@@ -264,3 +294,4 @@ def unregister():
     bpy.utils.unregister_class(BLOSM_OT_ProgressiveReport)
     bpy.utils.unregister_class(BLOSM_OT_ProgressiveCheckpoint)
     bpy.utils.unregister_class(BLOSM_OT_CancelProgressive)
+    bpy.utils.unregister_class(BLOSM_OT_ConfirmExtracts)

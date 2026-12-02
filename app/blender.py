@@ -213,7 +213,7 @@ class BlenderApp(BaseApp):
         
         if addon.osmSource == "server" and not defer_download:
             self.downloadOsmFile(osmDir, self.minLon, self.minLat, self.maxLon, self.maxLat)
-        elif addon.osmSource != "server":
+        elif addon.osmSource == "file":
             self.osmFilepath = os.path.realpath(bpy.path.abspath(self.osmFilepath))
 
         # dealing with export to the popular 3D formats

@@ -111,11 +111,12 @@ class Osm:
             from .pbf import records as read_records
         else:
             read_records = xml.records
-        source = read_records(filepath)
+        paths = kwargs.get("extract_paths")
+        source = (record for path in paths for record in read_records(path)) if paths else read_records(filepath)
         if binary or bounds is not None:
             from .selection import ordered_records
             self.app.loadMissingMembers = False
-            records = ordered_records(source, bounds)
+            records = ordered_records(source, bounds, merge=bool(paths and len(paths) > 1))
         else:
             records = ((*record, True) if record is not None else None for record in source)
         for record in records:

@@ -4,7 +4,7 @@ Managers may implement process_steps(session), render_steps(session), and
 render_extra_steps(session). A bulk producer chooses its own atomic units with
 session.unit(callable); it is never required to accept individual OSM ways.
 """
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import hashlib
 import os
 import random
@@ -35,12 +35,20 @@ def result_message(result):
     if result.get('preliminary_failure') and result['errors']:
         return result['errors'][0]
     if result['outcome'] == 'success' and result.get('empty_extent'):
-        return 'No OSM features in this file intersect the selected area.'
+        source = 'the regional extracts' if result.get('regional') else 'this file'
+        return f'No OSM features in {source} intersect the selected area.'
     message = 'OSM import %s: %s completed, %s errors.' % (
         result['outcome'], result['committed'], len(result['errors']))
     if result['errors']:
         message += '\n' + result['errors'][0]
     return message
+
+
+def offer_extracts(error):
+    if error.code == 400 and isinstance(error, HTTPError):
+        message = error.read(65536).lower()
+        return any(text in message for text in (b'too many nodes', b'area is too large', b'maximum bbox'))
+    return error.code in (408, 413, 429, 500, 502, 503, 504, 'timeout', 'response_too_large')
 
 
 def _linked(root, collection):
@@ -103,6 +111,7 @@ class OsmImport:
         self.random_state = random.getstate()
         self.empty_extent = False
         self.phase = 'Preparing import'
+        self.transfer = None
         self.revision = self.committed_units = self.work_done = 0
         self.errors, self.warnings = [], []
         self.rendered_nodes = set()
@@ -125,6 +134,11 @@ class OsmImport:
 
     @property
     def status(self):
+        if self.transfer:
+            path, size = self.transfer
+            received = path.stat().st_size / 1e6
+            amount = f'{received:.1f} MB' if size is None else f'{received:.1f} / {size / 1e6:.1f} MB'
+            return f'{self.phase}  {amount}'
         return '%s: %s completed, %s errors' % (self.phase, self.committed_units, len(self.errors))
 
     def report(self, levels, message):
@@ -286,13 +300,28 @@ class OsmImport:
             setup_path = os.path.realpath(bpy.path.abspath(setup_path))
             if not os.path.isfile(setup_path):
                 raise RuntimeError('The setup script does not exist: '+setup_path)
-        if self.settings['osmSource'] != 'server':
+        if self.settings['osmSource'] == 'file':
             path = os.path.realpath(bpy.path.abspath(self.settings['osmFilepath']))
             with open(path, 'rb'):
                 pass
         return setup_path
 
+    def confirm(self, title, detail, action):
+        if bpy.app.background or self.settings['commandLineMode']:
+            raise RuntimeError(title + ' ' + detail + ' Confirmation requires an interactive Blender window.')
+        self.phase = title
+        self.confirmed = False
+        response = bpy.ops.blosm.confirm_extracts('INVOKE_DEFAULT', title=title, detail=detail, action=action)
+        if 'RUNNING_MODAL' not in response:
+            raise RuntimeError('Could not open regional extract confirmation.')
+        while not self.confirmed:
+            yield YieldToUI()
+
     def steps(self):
+        with ExitStack() as temporary_files:
+            yield from self.import_steps(temporary_files)
+
+    def import_steps(self, temporary_files):
         # The operator runs this first turn before activating the progress UI.
         # Keep Blender allocation, downloading and parsing after this boundary.
         setup_path = self.check_prerequisites()
@@ -311,6 +340,7 @@ class OsmImport:
             self.gn_group = bpy.data.node_groups[app.gnSetup2d]
         self.preflight_complete = True
         yield YieldToUI()
+        extracts = {}
         if app.osmSource == 'server':
             self.phase = 'Downloading OSM'
             directory = Path(app.dataDir) / app.osmDir
@@ -321,8 +351,24 @@ class OsmImport:
                     break
                 counter += 1
             app.osmFilepath = str(path)
-            yield from self._download(Request(app.osmServer + app.osmUrlPath % (
-                app.minLon, app.minLat, app.maxLon, app.maxLat)), path)
+            try:
+                yield from self._download(Request(app.osmServer + app.osmUrlPath % (
+                    app.minLon, app.minLat, app.maxLon, app.maxLat)), path)
+            except (HTTPError, DownloadError) as exc:
+                if not offer_extracts(exc):
+                    raise
+                if bpy.app.background or self.settings['commandLineMode']:
+                    raise RuntimeError(f'{exc}. Select Regional extracts and retry the import.') from exc
+                yield from self.confirm('Database server could not serve this area.',
+                    'Use cached files or download up to 1 GB from Geofabrik.\nLarger downloads require confirmation.',
+                    'Switch to Regional extracts and retry')
+                self.scene.blosm.osmSource = self.settings['osmSource'] = app.osmSource = 'extracts'
+        if app.osmSource == 'extracts':
+            from .geofabrik import acquire
+            extracts = yield from acquire(
+                self, Path(app.dataDir) / app.osmDir / 'geofabrik',
+                (app.minLon, app.minLat, app.maxLon, app.maxLat), temporary_files)
+            app.osmFilepath = str(next(iter(extracts)))
         self.osm = osm = Osm(app)
         if setup_path:
             from ..util.setup_script import load_setup_script
@@ -337,17 +383,23 @@ class OsmImport:
         self.call(lambda: setup(app, osm))
         self.call(lambda: app.createLayers(osm))
         bounds = None
-        if app.osmSource == 'file' and app.coordinatesAsFilter:
+        if extracts or (app.osmSource == 'file' and app.coordinatesAsFilter):
             bounds = (app.minLon, app.minLat, app.maxLon, app.maxLat)
         self.set_origin = not (None not in self.origin_signature and app.relativeToInitialImport)
         if not self.set_origin:
             osm.setProjection(*self.origin_signature)
-        elif app.osmSource == 'server':
+        elif app.osmSource != 'file':
             osm.setProjection((app.minLat+app.maxLat)/2., (app.minLon+app.maxLon)/2.)
         flat = app.mode is app.realistic and app.forests
         extent = flat and app.osmSource == 'file' and bounds is None
         self.phase = 'Parsing OSM'
-        yield from osm.parse_steps(app.osmFilepath, forceExtentCalculation=extent, bounds=bounds)
+        yield from osm.parse_steps(app.osmFilepath, forceExtentCalculation=extent, bounds=bounds,
+                                   extract_paths=tuple(extracts.values()))
+        # Publish only complete, parsed snapshots. Closing the job at any earlier
+        # point releases its private downloads and leaves the shared cache intact.
+        for final, source in extracts.items():
+            if final != source:
+                os.replace(source, final)
         # Intersecting ways and polygons retain their nodes even when every
         # vertex lies outside the extent. Layer visibility is independent.
         if bounds is not None and not osm.nodes:
@@ -514,7 +566,8 @@ class OsmImport:
         outcome = ('cancelled' if self.job.cancelled else
                    'partial' if self.errors and self.committed_units else
                    'failed' if self.errors else 'success')
-        last_result = dict(outcome=outcome, empty_extent=self.empty_extent, committed=self.committed_units, errors=list(self.errors),
+        last_result = dict(outcome=outcome, empty_extent=self.empty_extent, regional=self.settings['osmSource'] == 'extracts',
+                           committed=self.committed_units, errors=list(self.errors),
                            preliminary_failure=outcome == 'failed' and not self.preflight_complete,
                            warnings=list(self.warnings), first_result_seconds=self.first_result,
                            max_callback_seconds=self.max_callback, elapsed_seconds=time.monotonic()-self.started)
@@ -537,7 +590,9 @@ def import_osm(operator, context):
     if not requested and context.mode != 'OBJECT':
         operator.setObjectMode(context)
     session = OsmImport(context)
-    if requested:
+    interactive_network = (context.scene.blosm.osmSource != 'file' and not bpy.app.background
+                           and context.window is not None and not context.scene.blosm.commandLineMode)
+    if requested or interactive_network:
         session.job.step(max_steps=1)
         if session.job.done:
             result = session.finish(silent=True)
