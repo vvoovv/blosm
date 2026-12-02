@@ -479,7 +479,7 @@ class BLOSM_PT_Settings(bpy.types.Panel):
         mode3dRealistic = _has3dRealistic and addon.mode == "3Drealistic"
         
         box = layout.box()
-        box.label(text="Import from")
+        box.label(text="Import from:")
         box.column(align=True).prop(addon, "osmSource", expand=True)
         if addon.osmSource == "file":
             box.prop(addon, "osmFilepath", text="File")
