@@ -1,5 +1,4 @@
 """Regional import regressions through Blender's operator and the regional planner."""
-from contextlib import ExitStack
 import importlib
 import io
 import json
@@ -192,6 +191,28 @@ class RegionalChecks(unittest.TestCase):
                 session.finish(silent=True)
             self.assertEqual(list((self.cache/'pbf').iterdir()), [])
 
+    def test_cancel_during_parse_keeps_completed_extracts(self):
+        self.plan([self.west,self.east], self.bounds)
+        self.configure(self.bounds)
+        session = runtime.OsmImport(bpy.context)
+        steps = session.steps()
+        reply = None
+        try:
+            while session.phase != 'Parsing OSM':
+                command = steps.send(reply)
+                reply = None
+                if isinstance(command, geo.Request):
+                    if command.method == 'HEAD':
+                        reply = b'100'
+                    else:
+                        Path(command.destination).write_bytes(extract((1,2,3,4)))
+        finally:
+            steps.close()
+            session.cancel()
+            session.finish(silent=True)
+        self.assertEqual(sorted(p.name for p in (self.cache/'pbf').iterdir()),
+                         ['east.osm.pbf','west.osm.pbf'])
+
     def test_database_retry_and_cancel(self):
         self.plan([self.west,self.east], self.bounds)
         directory = self.cache / 'pbf'
@@ -249,9 +270,7 @@ class RegionalChecks(unittest.TestCase):
             def confirm(self, title, detail, action):
                 yield detail
         for response, text in [(b'null', 'unknown'), (b'1200000000', '1.20 GB')]:
-            temporary_files = ExitStack()
-            self.addCleanup(temporary_files.close)
-            job = geo.acquire(Session(), self.cache, (-.5,0,-.4,.1), temporary_files)
+            job = geo.acquire(Session(), self.cache, (-.5,0,-.4,.1))
             self.assertIsNone(next(job))
             self.assertEqual(next(job).method, 'HEAD')
             self.assertIn(text, job.send(response))
@@ -259,7 +278,6 @@ class RegionalChecks(unittest.TestCase):
             self.assertTrue(request.destination.endswith('.part'))
             Path(request.destination).write_bytes(b'partial')
             job.close()
-            temporary_files.close()
             self.assertEqual(list((self.cache/'pbf').iterdir()), [])
 
     def test_worker_stream_size_and_truncation(self):

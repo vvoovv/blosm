@@ -4,7 +4,7 @@ Managers may implement process_steps(session), render_steps(session), and
 render_extra_steps(session). A bulk producer chooses its own atomic units with
 session.unit(callable); it is never required to accept individual OSM ways.
 """
-from contextlib import ExitStack, nullcontext
+from contextlib import nullcontext
 import hashlib
 import os
 import random
@@ -318,10 +318,6 @@ class OsmImport:
             yield YieldToUI()
 
     def steps(self):
-        with ExitStack() as temporary_files:
-            yield from self.import_steps(temporary_files)
-
-    def import_steps(self, temporary_files):
         # The operator runs this first turn before activating the progress UI.
         # Keep Blender allocation, downloading and parsing after this boundary.
         setup_path = self.check_prerequisites()
@@ -340,7 +336,7 @@ class OsmImport:
             self.gn_group = bpy.data.node_groups[app.gnSetup2d]
         self.preflight_complete = True
         yield YieldToUI()
-        extracts = {}
+        extracts = ()
         if app.osmSource == 'server':
             self.phase = 'Downloading OSM'
             directory = Path(app.dataDir) / app.osmDir
@@ -367,8 +363,8 @@ class OsmImport:
             from .geofabrik import acquire
             extracts = yield from acquire(
                 self, Path(app.dataDir) / app.osmDir / 'geofabrik',
-                (app.minLon, app.minLat, app.maxLon, app.maxLat), temporary_files)
-            app.osmFilepath = str(next(iter(extracts)))
+                (app.minLon, app.minLat, app.maxLon, app.maxLat))
+            app.osmFilepath = str(extracts[0])
         self.osm = osm = Osm(app)
         if setup_path:
             from ..util.setup_script import load_setup_script
@@ -394,12 +390,7 @@ class OsmImport:
         extent = flat and app.osmSource == 'file' and bounds is None
         self.phase = 'Parsing OSM'
         yield from osm.parse_steps(app.osmFilepath, forceExtentCalculation=extent, bounds=bounds,
-                                   extract_paths=tuple(extracts.values()))
-        # Publish only complete, parsed snapshots. Closing the job at any earlier
-        # point releases its private downloads and leaves the shared cache intact.
-        for final, source in extracts.items():
-            if final != source:
-                os.replace(source, final)
+                                   extract_paths=extracts)
         # Intersecting ways and polygons retain their nodes even when every
         # vertex lies outside the extent. Layer visibility is independent.
         if bounds is not None and not osm.nodes:

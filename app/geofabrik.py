@@ -127,7 +127,28 @@ def coverage(index, directory, bounds):
     return [(path, url) for path, url, _ in selected]
 
 
-def acquire(session, root, bounds, temporary_files):
+def check_download(path):
+    """Check PBF framing without decoding every node before cache publication."""
+    from ..parse.osm.pbf import BlobHeader, MAX_HEADER, MAX_BLOB, message, read_exact
+    size = path.stat().st_size
+    with path.open('rb') as stream:
+        first = True
+        while stream.tell() < size:
+            length = int.from_bytes(read_exact(stream, 4), 'big')
+            if not 0 < length < MAX_HEADER:
+                raise ValueError('Invalid OSM PBF header size')
+            header = message(BlobHeader, read_exact(stream, length))
+            if first and header.type != 'OSMHeader':
+                raise ValueError('Missing OSM PBF header')
+            first = False
+            if not 0 < header.datasize < MAX_BLOB or stream.tell() + header.datasize > size:
+                raise ValueError('Truncated or invalid OSM PBF block')
+            stream.seek(header.datasize, 1)
+        if first:
+            raise ValueError('Empty OSM PBF file')
+
+
+def acquire(session, root, bounds):
     validate_bounds(bounds)
     directory = root / 'pbf'
     directory.mkdir(parents=True, exist_ok=True)
@@ -141,7 +162,6 @@ def acquire(session, root, bounds, temporary_files):
     session.phase = 'Finding regional extracts'
     yield None
     extracts = coverage(index, directory, bounds)
-    sources = {path: path for path, _ in extracts}
     missing = []
     for path, url in extracts:
         if path.is_file():
@@ -163,11 +183,12 @@ def acquire(session, root, bounds, temporary_files):
             yield from session.confirm(f'Download {len(missing)} regional {noun}?', estimate, 'Download extracts')
         for i, (path, url, size) in enumerate(missing, 1):
             session.phase = 'Downloading %s (%d/%d)' % (path.name, i, len(missing))
-            part = temporary_files.enter_context(temporary_path(directory, '.part'))
-            session.transfer = part, size
-            try:
-                yield Request(url, destination=str(part), expected_size=size, timeout=3600.)
-            finally:
-                session.transfer = None
-            sources[path] = part
-    return sources
+            with temporary_path(directory, '.part') as part:
+                session.transfer = part, size
+                try:
+                    yield Request(url, destination=str(part), expected_size=size, timeout=3600.)
+                finally:
+                    session.transfer = None
+                check_download(part)
+                os.replace(part, path)
+    return tuple(path for path, _ in extracts)
