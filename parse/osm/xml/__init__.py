@@ -19,7 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import xml.etree.cElementTree as etree
 
-def elements(filepath):
+def elements(filepath, on_read=None):
     # Clear only after the consumer has decoded the entire top-level record.
     # Removing it from the root also bounds the XML tree for large files.
     parser = etree.XMLPullParser(events=('start', 'end'))
@@ -43,11 +43,13 @@ def elements(filepath):
                         root.remove(element)
                         element.clear()
                     depth -= 1
+            if on_read:
+                on_read(stream.tell())
             yield None
 
 
-def records(filepath):
-    for element in elements(filepath):
+def records(filepath, on_read=None):
+    for element in elements(filepath, on_read):
         if element is None:
             yield None
             continue

@@ -41,7 +41,7 @@ def payload(blob):
     return data
 
 
-def blocks(stream):
+def blocks(stream, on_read=None):
     first = True
     while size := stream.read(4):
         if len(size) != 4:
@@ -68,6 +68,8 @@ def blocks(stream):
                 yield 'bounds', None, (b.left/1e9, b.bottom/1e9, b.right/1e9, b.top/1e9), None
         elif header.type == 'OSMData':
             yield from primitives(message(PrimitiveBlock, payload(message(Blob, encoded))))
+        if on_read:
+            on_read(stream.tell())
         yield None
     if first:
         raise ValueError('Empty OSM PBF file')
@@ -117,9 +119,9 @@ def primitives(block):
             yield 'relation', rel.id, members, tags(rel)
 
 
-def records(filepath):
+def records(filepath, on_read=None):
     with open(filepath, 'rb') as stream:
         try:
-            yield from blocks(stream)
+            yield from blocks(stream, on_read)
         except (DecodeError, zlib.error, UnicodeError, IndexError, ValueError) as exc:
             raise ValueError(f'Cannot read OSM PBF: {exc}') from exc

@@ -17,6 +17,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """
 
+from os.path import getsize
+
 from . import xml
 from .node import Node
 from .way import Way
@@ -24,6 +26,24 @@ from .way import Way
 
 def is_pbf(filepath):
     return str(filepath).lower().endswith('.pbf')
+
+
+def source_records(paths, reader, progress):
+    if not progress:
+        for path in paths:
+            yield from reader(path)
+        return
+    sizes = [getsize(path) for path in paths]
+    total = sum(sizes)
+    completed = 0
+
+    def on_read(position):
+        progress('Reading OSM', completed + position, total)
+
+    on_read(0)
+    for path, size in zip(paths, sizes):
+        yield from reader(path, on_read)
+        completed += size
 
 
 class Osm:
@@ -112,11 +132,12 @@ class Osm:
         else:
             read_records = xml.records
         paths = kwargs.get("extract_paths")
-        source = (record for path in paths for record in read_records(path)) if paths else read_records(filepath)
+        progress = kwargs.get("progress")
+        source = source_records(paths or (filepath,), read_records, progress)
         if binary or bounds is not None:
             from .selection import ordered_records
             self.app.loadMissingMembers = False
-            records = ordered_records(source, bounds, merge=bool(paths and len(paths) > 1))
+            records = ordered_records(source, bounds, merge=bool(paths and len(paths) > 1), progress=progress)
         else:
             records = ((*record, True) if record is not None else None for record in source)
         for record in records:

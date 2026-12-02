@@ -30,6 +30,31 @@ def frame(kind, message):
 
 
 class PbfChecks(unittest.TestCase):
+    def test_stage_progress_for_xml_and_multiple_pbfs(self):
+        parser = importlib.import_module(PACKAGE + '.parse.osm')
+        path = args.artifacts / 'progress.osm'
+        path.write_text('<osm>' + ' ' * 20000 + '<node id="1" lat="0" lon="0"/></osm>')
+        block = schema.PrimitiveBlock()
+        block.stringtable.s.append(b'')
+        block.primitivegroup.add().nodes.add(id=1, lat=0, lon=0)
+        data = frame('OSMHeader', schema.HeaderBlock()) + frame('OSMData', block)
+        first, second = [args.artifacts / (name + '.osm.pbf') for name in ('first','second')]
+        first.write_bytes(data)
+        second.write_bytes(data + frame('OSMData', block))
+        for paths, reader in [((path,), parser.xml.records), ((first,second), pbf.records)]:
+            updates = []
+            def progress(label, done, total):
+                updates.append((label, done, total))
+            records = parser.source_records(paths, reader, progress)
+            list(selection.ordered_records(records, (-1,-1,1,1), merge=True, progress=progress))
+            positions = [done for label, done, total in updates if label == 'Reading OSM']
+            size = sum(file.stat().st_size for file in paths)
+            self.assertEqual(positions, sorted(positions))
+            self.assertEqual((positions[0], positions[-1]), (0, size))
+            self.assertTrue(any(0 < pos < size for pos in positions))
+            self.assertTrue(all(total == size for label, done, total in updates if label == 'Reading OSM'))
+            self.assertIn(('Loading nodes', 1, 1), updates)
+
     def test_andorra_matches_reference_xml(self):
         # Reference digest from the matching XML snapshot, including all member
         # roles, node coordinates, ordered refs and tags, independent of metadata.

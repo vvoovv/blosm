@@ -120,8 +120,19 @@ def stage(db, records, bounds, merge):
                       NOT IN ('multipolygon', 'boundary', 'building')""")
 
 
-def select_ways(db, bounds):
-    for i, (identity, encoded, tags) in enumerate(db.execute('SELECT id,refs,tags FROM ways')):
+def counted_rows(db, columns, table, progress, label, interval, order=''):
+    if progress:
+        total, = db.execute('SELECT count(*) FROM ' + table).fetchone()
+        progress(label, 0, total)
+    for i, row in enumerate(db.execute(f'SELECT {columns} FROM {table}' + order)):
+        yield i, row
+        if progress and ((i+1) % interval == 0 or i+1 == total):
+            progress(label, i+1, total)
+
+
+def select_ways(db, bounds, progress):
+    for i, (identity, encoded, tags) in counted_rows(
+            db, 'id,refs,tags', 'ways', progress, 'Filtering ways', 128):
         refs = json.loads(encoded)
         crossed, odd, complete = way_position(db, refs, bounds)
         first = refs[0] if refs and complete else None
@@ -133,10 +144,11 @@ def select_ways(db, bounds):
             yield None
 
 
-def select_relations(db):
+def select_relations(db, progress):
     selected = set()
     parents = defaultdict(list)
-    for i, (identity, encoded, tags) in enumerate(db.execute('SELECT * FROM relations')):
+    for i, (identity, encoded, tags) in counted_rows(
+            db, '*', 'relations', progress, 'Filtering relations', 128):
         building = json.loads(tags)['type'] == 'building'
         endpoints = set()
         touched = odd = missing = False
@@ -161,6 +173,8 @@ def select_relations(db):
         if i % 128 == 0:
             yield None
 
+    if progress:
+        progress('Resolving relation members', 0, 0)
     pending = list(selected)
     while pending:
         for parent in parents.get(pending.pop(), ()):
@@ -189,7 +203,7 @@ def select_relations(db):
     return selected
 
 
-def ordered_records(records, bounds=None, *, merge=False):
+def ordered_records(records, bounds=None, *, merge=False, progress=None):
     """Yield nodes, ways and relations, plus periodic checkpoints for cancellation."""
     if bounds is not None:
         validate_bounds(bounds)
@@ -200,9 +214,10 @@ def ordered_records(records, bounds=None, *, merge=False):
         yield from stage(db, records, bounds, merge)
         relations = set()
         if bounds is not None:
-            yield from select_ways(db, bounds)
-            relations = yield from select_relations(db)
-            for i, (refs,) in enumerate(db.execute('SELECT refs FROM ways WHERE needed=1')):
+            yield from select_ways(db, bounds, progress)
+            relations = yield from select_relations(db, progress)
+            for i, (refs,) in counted_rows(
+                    db, 'refs', 'ways WHERE needed=1', progress, 'Resolving way nodes', 128):
                 db.executemany('UPDATE nodes SET needed=1 WHERE id=?', ((r,) for r in json.loads(refs)))
                 if i % 128 == 0:
                     yield None
@@ -210,15 +225,18 @@ def ordered_records(records, bounds=None, *, merge=False):
         # XML identifiers are strings. Emit both formats in numeric OSM ID order
         # so Blender constructs and tessellates geometry in the same sequence.
         order = ' ORDER BY CAST(id AS INTEGER), id' if bounds is not None else ''
-        for i, (identity, x, y, tags, hit) in enumerate(db.execute('SELECT id,x,y,tags,hit FROM nodes' + where + order)):
+        for i, (identity, x, y, tags, hit) in counted_rows(
+                db, 'id,x,y,tags,hit', 'nodes' + where, progress, 'Loading nodes', 1024, order):
             yield 'node', identity, (x,y), json.loads(tags) if tags else None, bool(hit)
             if i % 1024 == 0:
                 yield None
-        for i, (identity, refs, tags, hit) in enumerate(db.execute('SELECT id,refs,tags,hit FROM ways' + where + order)):
+        for i, (identity, refs, tags, hit) in counted_rows(
+                db, 'id,refs,tags,hit', 'ways' + where, progress, 'Loading ways', 128, order):
             yield 'way', identity, json.loads(refs), json.loads(tags) if tags else None, bounds is None or hit
             if i % 128 == 0:
                 yield None
-        for i, (identity, members, tags) in enumerate(db.execute('SELECT * FROM relations' + order)):
+        for i, (identity, members, tags) in counted_rows(
+                db, '*', 'relations', progress, 'Loading relations', 128, order):
             if bounds is None or identity in relations:
                 yield 'relation', identity, json.loads(members), json.loads(tags) if tags else None, True
             if i % 128 == 0:

@@ -112,6 +112,7 @@ class OsmImport:
         self.empty_extent = False
         self.phase = 'Preparing import'
         self.transfer = None
+        self.parse_status = None
         self.revision = self.committed_units = self.work_done = 0
         self.errors, self.warnings = [], []
         self.rendered_nodes = set()
@@ -134,12 +135,22 @@ class OsmImport:
 
     @property
     def status(self):
+        if self.parse_status:
+            return self.parse_status
         if self.transfer:
             path, size = self.transfer
             received = path.stat().st_size / 1e6
             amount = f'{received:.1f} MB' if size is None else f'{received:.1f} / {size / 1e6:.1f} MB'
             return f'{self.phase}  {amount}'
         return '%s: %s completed, %s errors' % (self.phase, self.committed_units, len(self.errors))
+
+    def parse_file(self, osm, path, **options):
+        def progress(stage, done=0, total=0):
+            self.parse_status = f'{stage}  {min(100, 100 * done // total)}%' if total else stage
+        try:
+            yield from osm.parse_steps(path, progress=progress, **options)
+        finally:
+            self.parse_status = None
 
     def report(self, levels, message):
         if 'ERROR' in levels:
@@ -389,7 +400,7 @@ class OsmImport:
         flat = app.mode is app.realistic and app.forests
         extent = flat and app.osmSource == 'file' and bounds is None
         self.phase = 'Parsing OSM'
-        yield from osm.parse_steps(app.osmFilepath, forceExtentCalculation=extent, bounds=bounds,
+        yield from self.parse_file(osm, app.osmFilepath, forceExtentCalculation=extent, bounds=bounds,
                                    extract_paths=extracts)
         # Intersecting ways and polygons retain their nodes even when every
         # vertex lies outside the extent. Layer visibility is independent.
@@ -416,7 +427,7 @@ class OsmImport:
                                 yield from self._download(Request(app.osmServer + app.osmUrlPath2,
                                     method='POST', body=query, retry_safe=True), part)
                                 app.loadMissingMembers = False
-                                yield from osm.parse_steps(part)
+                                yield from self.parse_file(osm, part)
                                 for record in xml.elements(part):
                                     if record is not None:
                                         merged.write(ElementTree.tostring(record))
@@ -437,7 +448,7 @@ class OsmImport:
                         os.unlink(cache)
             else:
                 app.loadMissingMembers = False
-                yield from osm.parse_steps(extra)
+                yield from self.parse_file(osm, extra)
             # Repair uses the same callbacks/order as the synchronous importer.
             for relation, identity, members, tags, condition in app.incompleteRelations:
                 relation.process(members, tags, osm)
