@@ -74,6 +74,13 @@ class OsmJob(Job):
             self.transport.close()
             self.replies.append((self.awaited, None, exc))
 
+    def step_from_timer(self):
+        self.step()
+        # The timer owns acquisition and the fallback dialog. Once the files
+        # are local, honor the same progressive setting as a local PBF import.
+        while self.session.extract_paths and not self.session.requested and not self.done and not self.waiting:
+            self.step()
+
     def step(self, *args, **kwargs):
         session = self.session
         state = random.getstate()

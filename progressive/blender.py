@@ -132,7 +132,7 @@ class Controller:
         revision = adapter.revision
         with bpy.context.temp_override(window=self.window, scene=adapter.scene,
                                        view_layer=adapter.view_layer):
-            adapter.job.step()
+            getattr(adapter.job, "step_from_timer", adapter.job.step)()
             if adapter.revision != revision:
                 self.checkpoint()
         if adapter.job.done:

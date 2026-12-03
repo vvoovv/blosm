@@ -272,6 +272,39 @@ class RegionalChecks(unittest.TestCase):
             session.cancel()
             session.finish(silent=True)
 
+    def test_cached_retry_finishes_without_another_timer_tick(self):
+        self.plan([self.west,self.east], self.bounds)
+        directory = self.cache / 'pbf'
+        directory.mkdir()
+        (directory/'west.osm.pbf').write_bytes(extract((1,2,3)))
+        (directory/'east.osm.pbf').write_bytes(extract((1,3,4)))
+        self.configure(self.bounds)
+        bpy.context.scene.blosm.osmSource = 'server'
+        session = runtime.OsmImport(bpy.context)
+        ui = Mock(wraps=bpy)
+        ui.context, ui.path = bpy.context, bpy.path
+        ui.app = SimpleNamespace(background=False, handlers=bpy.app.handlers)
+        stalled = Mock(max_requests=1)
+        stalled.submit.return_value = 1
+        stalled.poll.side_effect = TimeoutError('Database timed out')
+        def confirm(*_):
+            yield runtime.YieldToUI()
+        try:
+            with patch.object(runtime, 'bpy', ui), patch.object(session, 'confirm', side_effect=confirm) as prompt, \
+                    patch.object(runtime, 'DownloadTransport', return_value=stalled):
+                for _ in range(50):
+                    session.job.step_from_timer()
+                    if session.extract_paths or session.job.done:
+                        break
+                prompt.assert_called_once()
+                self.assertEqual(len(session.extract_paths), 2)
+                self.assertTrue(session.job.done)
+                self.assertIsNone(session.job.error)
+                self.assertEqual(sum(len(obj.data.polygons) for obj in meshes()), 1)
+        finally:
+            session.cancel()
+            session.finish(silent=True)
+
     def test_database_retry_and_cancel(self):
         self.plan([self.west,self.east], self.bounds)
         directory = self.cache / 'pbf'
