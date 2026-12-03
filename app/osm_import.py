@@ -37,8 +37,9 @@ def result_message(result):
     if result['outcome'] == 'success' and result.get('empty_extent'):
         source = 'the regional extracts' if result.get('regional') else 'this file'
         return f'No OSM features in {source} intersect the selected area.'
-    message = 'OSM import %s: %s completed, %s errors.' % (
-        result['outcome'], result['committed'], len(result['errors']))
+    if result['outcome'] == 'success':
+        return 'OSM import completed successfully.'
+    message = 'OSM import %s.' % result['outcome']
     if result['errors']:
         message += '\n' + result['errors'][0]
     return message
@@ -163,7 +164,7 @@ class OsmImport:
             received = path.stat().st_size / 1e6
             amount = f'{received:.1f} MB' if size is None else f'{received:.1f} / {size / 1e6:.1f} MB'
             return f'{self.phase}  {amount}'
-        return '%s: %s completed, %s errors' % (self.phase, self.committed_units, len(self.errors))
+        return self.phase
 
     def parse_file(self, osm, path, **options):
         def progress(stage, done=0, total=0):

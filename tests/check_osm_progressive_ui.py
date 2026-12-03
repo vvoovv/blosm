@@ -137,7 +137,7 @@ def scenario():
                 assert popups[-1] == ('ERROR', result['message'])
                 assert result['errors'][0] in popups[-1][1]
                 assert not result['preliminary_failure']
-                assert 'OSM import failed: 0 completed,' in popups[-1][1]
+                assert 'OSM import failed.' in popups[-1][1]
             else:
                 assert len(popups) == before
                 assert result['preliminary_failure']

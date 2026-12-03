@@ -30,6 +30,10 @@ def frame(kind, message):
 
 
 class PbfChecks(unittest.TestCase):
+    def test_success_message(self):
+        self.assertEqual(runtime.result_message(dict(outcome='success', committed=3, errors=[])),
+                         'OSM import completed successfully.')
+
     def test_stage_progress_for_xml_and_multiple_pbfs(self):
         parser = importlib.import_module(PACKAGE + '.parse.osm')
         path = args.artifacts / 'progress.osm'

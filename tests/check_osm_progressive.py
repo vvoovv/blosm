@@ -208,11 +208,11 @@ class OsmProgressiveChecks(unittest.TestCase):
                     self.assertIn(original, result['message'])
                     if failure == 'corrupt_osm':
                         self.assertFalse(result['preliminary_failure'])
-                        self.assertIn('OSM import failed: 0 completed, 1 errors.', result['message'])
+                        self.assertIn('OSM import failed.', result['message'])
                     else:
                         self.assertTrue(result['preliminary_failure'])
                         self.assertEqual(result['message'], original)
-                        self.assertNotIn('OSM import failed:', result['message'])
+                        self.assertNotIn('OSM import failed.', result['message'])
                     self.assertIsNone(session.finish())
                 finally:
                     prefs.dataDir = saved_directory
