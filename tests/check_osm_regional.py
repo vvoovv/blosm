@@ -213,6 +213,34 @@ class RegionalChecks(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.cache/'pbf').iterdir()),
                          ['east.osm.pbf','west.osm.pbf'])
 
+    def test_interactive_scheduler_for_regional_cache(self):
+        self.plan([self.west,self.east], self.bounds)
+        directory = self.cache / 'pbf'
+        directory.mkdir()
+        (directory/'west.osm.pbf').write_bytes(extract((1,2,3)))
+        east = directory/'east.osm.pbf'
+        east.write_bytes(extract((1,3,4)))
+        ui = Mock(wraps=bpy)
+        ui.context, ui.path = bpy.context, bpy.path
+        ui.app = SimpleNamespace(background=False, handlers=bpy.app.handlers)
+        for progressive, missing in ((False,False), (True,False), (False,True)):
+            self.configure(self.bounds)
+            bpy.context.scene.blosm.progressiveImport = progressive
+            if missing:
+                east.unlink()
+            with patch.object(runtime, 'bpy', ui), patch.object(runtime.driver, 'start') as start, \
+                    patch.object(runtime, 'DownloadTransport', side_effect=AssertionError('unexpected network')):
+                self.assertEqual(runtime.import_osm(Mock(), bpy.context), {'FINISHED'})
+                if progressive or missing:
+                    start.assert_called_once()
+                    session = start.call_args.args[0]
+                    self.assertEqual(session.job.waiting, missing)
+                    session.cancel()
+                    session.finish(silent=True)
+                else:
+                    start.assert_not_called()
+                    self.assertEqual(sum(len(obj.data.polygons) for obj in meshes()), 1)
+
     def test_database_retry_and_cancel(self):
         self.plan([self.west,self.east], self.bounds)
         directory = self.cache / 'pbf'

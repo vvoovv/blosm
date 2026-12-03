@@ -112,6 +112,7 @@ class OsmImport:
         self.empty_extent = False
         self.phase = 'Preparing import'
         self.transfer = None
+        self.extract_paths = ()
         self.parse_status = None
         self.revision = self.committed_units = self.work_done = 0
         self.errors, self.warnings = [], []
@@ -347,7 +348,6 @@ class OsmImport:
             self.gn_group = bpy.data.node_groups[app.gnSetup2d]
         self.preflight_complete = True
         yield YieldToUI()
-        extracts = ()
         if app.osmSource == 'server':
             self.phase = 'Downloading OSM'
             directory = Path(app.dataDir) / app.osmDir
@@ -372,10 +372,10 @@ class OsmImport:
                 self.scene.blosm.osmSource = self.settings['osmSource'] = app.osmSource = 'extracts'
         if app.osmSource == 'extracts':
             from .geofabrik import acquire
-            extracts = yield from acquire(
+            self.extract_paths = yield from acquire(
                 self, Path(app.dataDir) / app.osmDir / 'geofabrik',
                 (app.minLon, app.minLat, app.maxLon, app.maxLat))
-            app.osmFilepath = str(extracts[0])
+            app.osmFilepath = str(self.extract_paths[0])
         self.osm = osm = Osm(app)
         if setup_path:
             from ..util.setup_script import load_setup_script
@@ -390,7 +390,7 @@ class OsmImport:
         self.call(lambda: setup(app, osm))
         self.call(lambda: app.createLayers(osm))
         bounds = None
-        if extracts or (app.osmSource == 'file' and app.coordinatesAsFilter):
+        if self.extract_paths or (app.osmSource == 'file' and app.coordinatesAsFilter):
             bounds = (app.minLon, app.minLat, app.maxLon, app.maxLat)
         self.set_origin = not (None not in self.origin_signature and app.relativeToInitialImport)
         if not self.set_origin:
@@ -401,7 +401,7 @@ class OsmImport:
         extent = flat and app.osmSource == 'file' and bounds is None
         self.phase = 'Parsing OSM'
         yield from self.parse_file(osm, app.osmFilepath, forceExtentCalculation=extent, bounds=bounds,
-                                   extract_paths=extracts)
+                                   extract_paths=self.extract_paths)
         # Intersecting ways and polygons retain their nodes even when every
         # vertex lies outside the extent. Layer visibility is independent.
         if bounds is not None and not osm.nodes:
@@ -594,8 +594,16 @@ def import_osm(operator, context):
     session = OsmImport(context)
     interactive_network = (context.scene.blosm.osmSource != 'file' and not bpy.app.background
                            and context.window is not None and not context.scene.blosm.commandLineMode)
-    if requested or interactive_network:
+    use_timer = requested or interactive_network
+    if interactive_network and not requested and session.settings['osmSource'] == 'extracts':
+        # Resolve coverage once in the normal import session. Stop before the
+        # first network request so downloads and confirmation stay interactive.
+        while not (session.extract_paths or session.job.waiting or session.job.done):
+            session.job.step(max_steps=1)
+        use_timer = session.job.waiting
+    elif use_timer:
         session.job.step(max_steps=1)
+    if use_timer:
         if session.job.done:
             result = session.finish(silent=True)
             operator.report({'ERROR'}, result['message'])
