@@ -241,6 +241,37 @@ class RegionalChecks(unittest.TestCase):
                     start.assert_not_called()
                     self.assertEqual(sum(len(obj.data.polygons) for obj in meshes()), 1)
 
+    def test_stalled_database_worker_retries_with_new_transport(self):
+        self.configure(self.bounds)
+        bpy.context.scene.blosm.osmSource = 'server'
+        session = runtime.OsmImport(bpy.context)
+        ui = Mock(wraps=bpy)
+        ui.context, ui.path = bpy.context, bpy.path
+        ui.app = SimpleNamespace(background=False, handlers=bpy.app.handlers)
+        stalled, replacement = Mock(max_requests=1), Mock(max_requests=1)
+        stalled.submit.return_value = 1
+        stalled.poll.side_effect = TimeoutError('A download worker remained blocked past its deadline')
+        replacement.submit.return_value = 2
+        replacement.poll.return_value = None
+        def confirm(*_):
+            yield runtime.YieldToUI()
+        try:
+            with patch.object(runtime, 'bpy', ui), patch.object(session, 'confirm', side_effect=confirm) as prompt, \
+                    patch.object(runtime, 'DownloadTransport', side_effect=[stalled, replacement]):
+                for _ in range(50):
+                    session.job.step()
+                    if replacement.submit.called or session.job.done:
+                        break
+                self.assertIsNone(session.job.error)
+                prompt.assert_called_once()
+                self.assertEqual(prompt.call_args.args[-1], 'Switch to Regional extracts and retry')
+                stalled.close.assert_called_once()
+                self.assertEqual(bpy.context.scene.blosm.osmSource, 'extracts')
+                self.assertEqual(replacement.submit.call_args.args[0].url, geo.INDEX_URL)
+        finally:
+            session.cancel()
+            session.finish(silent=True)
+
     def test_database_retry_and_cancel(self):
         self.plan([self.west,self.east], self.bounds)
         directory = self.cache / 'pbf'

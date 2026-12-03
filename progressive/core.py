@@ -47,6 +47,7 @@ class LazyTransport:
     def close(self):
         if self.instance:
             self.instance.close()
+            self.instance = None
 
 
 class Job:

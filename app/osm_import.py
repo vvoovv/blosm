@@ -45,6 +45,8 @@ def result_message(result):
 
 
 def offer_extracts(error):
+    if isinstance(error, TimeoutError):
+        return True
     if error.code == 400 and isinstance(error, HTTPError):
         message = error.read(65536).lower()
         return any(text in message for text in (b'too many nodes', b'area is too large', b'maximum bbox'))
@@ -60,6 +62,17 @@ class OsmJob(Job):
         self.session = session
         super().__init__(session.steps(), LazyTransport(lambda: DownloadTransport(
             max_requests=app.downloadWorkers if app.concurrentDownloads else 1)), session.validate)
+
+    def poll(self):
+        try:
+            super().poll()
+        except TimeoutError as exc:
+            if self.awaited is None or len(self.pending) != 1 or self.session.settings['osmSource'] != 'server':
+                raise
+            # A stalled helper cannot serve the retry. Deliver its error to the
+            # awaited database request just like an HTTP failure.
+            self.transport.close()
+            self.replies.append((self.awaited, None, exc))
 
     def step(self, *args, **kwargs):
         session = self.session
@@ -361,7 +374,7 @@ class OsmImport:
             try:
                 yield from self._download(Request(app.osmServer + app.osmUrlPath % (
                     app.minLon, app.minLat, app.maxLon, app.maxLat)), path)
-            except (HTTPError, DownloadError) as exc:
+            except (HTTPError, DownloadError, TimeoutError) as exc:
                 if not offer_extracts(exc):
                     raise
                 if bpy.app.background or self.settings['commandLineMode']:
