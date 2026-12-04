@@ -54,6 +54,33 @@ def offer_extracts(error):
     return error.code in (408, 413, 429, 500, 502, 503, 504, 'timeout', 'response_too_large')
 
 
+def database_error_message(error, offer_retry):
+    code = 'timeout' if isinstance(error, TimeoutError) else error.code
+    if code in ('timeout', 408, 504):
+        return 'The database server request timed out.'
+    if code == 400 and offer_retry:
+        return 'The selected area exceeds the database server request limit.'
+    messages = {
+        400: 'The database server rejected the request (HTTP 400).',
+        401: 'The database server requires authentication (HTTP 401).',
+        403: 'The database server denied access (HTTP 403).',
+        404: 'The database server could not find the requested endpoint (HTTP 404).',
+        413: 'The request exceeds the database server size limit (HTTP 413).',
+        429: 'The database server is receiving too many requests (HTTP 429).',
+        500: 'The database server encountered an internal error (HTTP 500).',
+        502: 'The gateway received an invalid response from the database server (HTTP 502).',
+        503: 'The database server is temporarily unavailable (HTTP 503).',
+        'connection_error': 'Blosm could not connect to the database server.',
+        'tls_error': 'Blosm could not verify the database server certificate.',
+        'response_too_large': 'The database response exceeds the Blosm download limit.',
+    }
+    if code in messages:
+        return messages[code]
+    if isinstance(error, HTTPError):
+        return f'The database server returned HTTP {code}.'
+    return f'The database download failed. {error}'
+
+
 def _linked(root, collection):
     return root == collection or any(_linked(child, collection) for child in root.children)
 
@@ -383,11 +410,13 @@ class OsmImport:
                 yield from self._download(Request(app.osmServer + app.osmUrlPath % (
                     app.minLon, app.minLat, app.maxLon, app.maxLat)), path)
             except (HTTPError, DownloadError, TimeoutError) as exc:
-                if not offer_extracts(exc):
-                    raise
+                offer_retry = offer_extracts(exc)
+                message = database_error_message(exc, offer_retry)
+                if not offer_retry:
+                    raise RuntimeError(message) from exc
                 if bpy.app.background or self.settings['commandLineMode']:
-                    raise RuntimeError(f'{exc}. Select Regional extracts and retry the import.') from exc
-                yield from self.confirm('Database server could not serve this area.',
+                    raise RuntimeError(f'{message} Select Regional extracts and retry the import.') from exc
+                yield from self.confirm(message,
                     'Use cached regional extracts or download up to 1 GB from geofabrik.de.',
                     'Switch to Regional extracts and retry')
                 self.scene.blosm.osmSource = self.settings['osmSource'] = app.osmSource = 'extracts'

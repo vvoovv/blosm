@@ -265,6 +265,7 @@ class RegionalChecks(unittest.TestCase):
                 self.assertIsNone(session.job.error)
                 prompt.assert_called_once()
                 self.assertEqual(prompt.call_args.args[-1], 'Switch to Regional extracts and retry')
+                self.assertEqual(prompt.call_args.args[0], 'The database server request timed out.')
                 stalled.close.assert_called_once()
                 self.assertEqual(bpy.context.scene.blosm.osmSource, 'extracts')
                 self.assertEqual(replacement.submit.call_args.args[0].url, geo.INDEX_URL)
