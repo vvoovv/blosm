@@ -227,7 +227,8 @@ class BLOSM_OT_ConfirmExtracts(bpy.types.Operator):
             return {'CANCELLED'}
         self.session = active.adapter
         return context.window_manager.invoke_props_dialog(
-            self, width=480, title=self.title, confirm_text=self.action)
+            self, width=max(480, 32 + 7 * max(map(len, self.detail.splitlines()), default=0)),
+            title=self.title, confirm_text=self.action)
 
     def draw(self, context):
         for line in self.detail.splitlines():
