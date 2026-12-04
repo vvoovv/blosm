@@ -166,6 +166,7 @@ def project_ways(items, nodes):
 
 def index_snapshot(stream, bounds, nodes, ways, relations, progress):
     size = fstat(stream.fileno()).st_size
+    stage = 'Reading PBF header'
     for header, offset, encoded in blobs(stream, offsets=True):
         if header is not None and header.HasField('bbox'):
             box = header.bbox
@@ -192,11 +193,14 @@ def index_snapshot(stream, bounds, nodes, ways, relations, progress):
             kinds = {key for key, _ in items}
             frame = offset, len(encoded)
             if kinds == {2} and len(items) == 1:
+                stage = 'Reading nodes'
                 nodes.append(*project_dense(items[0][1], bounds), frame)
             elif kinds == {3}:
+                stage = 'Reading ways'
                 nodes.seal()
                 ways.append(*project_ways((v for _, v in items), nodes), frame)
             elif kinds == {4}:
+                stage = 'Reading relations'
                 for record in primitives(message(PrimitiveBlock, raw)):
                     kind, identity, members, tags = record
                     if tags and tags.get('type') in ('multipolygon', 'boundary', 'building'):
@@ -206,7 +210,7 @@ def index_snapshot(stream, bounds, nodes, ways, relations, progress):
             else:
                 raise UseGeneralReader
         if progress:
-            progress('Reading OSM', stream.tell(), size)
+            progress(stage, stream.tell(), size)
         yield None
     nodes.seal()
     ways.seal()

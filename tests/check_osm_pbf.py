@@ -119,7 +119,17 @@ class PbfChecks(unittest.TestCase):
             return [r for r in selection.ordered_records(source,bounds) if r is not None]
         expected = selected(pbf.records(andorra))
         with patch.object(filtered,'records',side_effect=AssertionError('unexpected fallback')):
-            self.assertEqual(selected(filtered.filtered_records(andorra,bounds,None)),expected)
+            updates = []
+            def progress(stage, done, total):
+                if stage in ('Reading nodes', 'Reading ways', 'Reading relations'):
+                    updates.append((stage, done, total))
+            self.assertEqual(selected(filtered.filtered_records(andorra,bounds,progress)),expected)
+            self.assertEqual(list(dict.fromkeys(stage for stage, _, _ in updates)),
+                             ['Reading nodes', 'Reading ways', 'Reading relations'])
+            positions = [done for _, done, _ in updates]
+            self.assertEqual(positions, sorted(positions))
+            self.assertEqual(positions[-1], andorra.stat().st_size)
+            self.assertTrue(all(total == positions[-1] for _, _, total in updates))
 
     def test_andorra_matches_reference_xml(self):
         # Reference digest from the matching XML snapshot, including all member
