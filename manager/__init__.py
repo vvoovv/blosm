@@ -199,8 +199,17 @@ class BaseManager(Manager):
         for _ in self.render_steps():
             pass
 
+    def begin_feature_progress(self, session, label):
+        osm = self.osm
+        features = sum(1 for elements in (osm.relations.values(), osm.ways.values())
+                       for element in elements if element.valid and element.r)
+        nodes = sum(1 for node in osm.rNodes if node not in session.rendered_nodes)
+        session.begin_render_progress(label, features + nodes)
+
     def render_steps(self, session=None):
         osm = self.osm
+        if session and not session.effective_single:
+            self.begin_feature_progress(session, 'Creating OSM objects')
         
         for rel in osm.relations:
             rel = osm.relations[rel]

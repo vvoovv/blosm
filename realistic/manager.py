@@ -98,6 +98,7 @@ class AreaManager(BaseManager):
         from ..util.blender import getModifier
         from ..renderer import Renderer
         from .renderer import ForestRenderer
+        self.begin_feature_progress(session, 'Creating area and point objects')
         self._area_states = {}
         osm = self.osm
         for elements in (osm.relations.values(), osm.ways.values()):

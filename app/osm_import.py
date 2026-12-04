@@ -162,6 +162,7 @@ class OsmImport:
         self.transfer = None
         self.extract_paths = ()
         self.parse_status = None
+        self.render_total = 0
         self.revision = self.committed_units = self.work_done = 0
         self.errors, self.warnings = [], []
         self.rendered_nodes = set()
@@ -186,6 +187,9 @@ class OsmImport:
     def status(self):
         if self.parse_status:
             return self.parse_status
+        if self.render_total and self.phase == 'Importing OSM features':
+            done = self.work_done - self.render_start
+            return f'{self.render_label}: {100 * done // self.render_total}%'
         if self.transfer:
             path, size = self.transfer
             received = path.stat().st_size / 1e6
@@ -264,6 +268,11 @@ class OsmImport:
         with self.ownership.capture() as allocations:
             result = callback()
         return result, allocations
+
+    def begin_render_progress(self, label, total):
+        self.render_label = label
+        self.render_start = self.work_done
+        self.render_total = total
 
     def unit(self, callback):
         self.validate()
@@ -557,6 +566,7 @@ class OsmImport:
         yield YieldToUI()
         for manager in app.managers:
             yield from self._hook(manager, 'render')
+            self.render_total = 0
         self.phase = 'Finalizing OSM import'
         self.call(lambda: Renderer.end(app))
         for manager in app.managers:

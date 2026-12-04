@@ -80,9 +80,12 @@ class OsmProgressiveChecks(unittest.TestCase):
             bpy.context.view_layer.objects.active = selected
             session = self.session()
             counts = []
+            visible_progress = set()
             while not session.job.done:
                 session.job.step()
                 counts.append(len(meshes()))
+                if session.status.startswith('Creating'):
+                    visible_progress.add((counts[-1], session.status.split()[-1]))
                 self.assertEqual(bpy.context.view_layer.objects.active, selected)
                 self.assertTrue(selected.select_get())
             session.finish(silent=True)
@@ -90,6 +93,7 @@ class OsmProgressiveChecks(unittest.TestCase):
             self.assertEqual(session.committed_units, 3)
             self.assertIn(1, counts)
             self.assertIn(2, counts)
+            self.assertTrue({(1, '33%'), (2, '66%'), (3, '100%')} <= visible_progress, visible_progress)
             self.assertTrue(settings.singleObject, 'Saved blocking preference changed')
             assert_geometry(self, baseline, geometry(meshes()))
             self.assertIn('lat', bpy.context.scene)

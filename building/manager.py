@@ -81,6 +81,8 @@ class BaseBuildingManager:
             pass
 
     def render_steps(self, session=None):
+        if session and not session.effective_single:
+            session.begin_render_progress('Creating buildings', len(self.buildings))
         for building in self.buildings:
             if session:
                 yield from session.unit(lambda building=building: self.renderer.render(building, self.data))
