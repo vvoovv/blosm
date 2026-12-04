@@ -41,7 +41,8 @@ def payload(blob):
     return data
 
 
-def blocks(stream, on_read=None):
+def blobs(stream, *, offsets=False):
+    """Yield validated block frames with offsets suitable for re-reading data."""
     first = True
     while size := stream.read(4):
         if len(size) != 4:
@@ -52,6 +53,7 @@ def blocks(stream, on_read=None):
         header = message(BlobHeader, read_exact(stream, length))
         if not 0 < header.datasize < MAX_BLOB:
             raise ValueError('Invalid OSM PBF blob size')
+        offset = stream.tell() if offsets else None
         encoded = read_exact(stream, header.datasize)
         if first and header.type != 'OSMHeader':
             raise ValueError('Missing OSM PBF header')
@@ -63,16 +65,24 @@ def blocks(stream, on_read=None):
             unsupported = set(info.required_features) - {'OsmSchema-V0.6', 'DenseNodes'}
             if unsupported:
                 raise ValueError('Unsupported required OSM PBF features: ' + ', '.join(sorted(unsupported)))
+            yield info, offset, encoded
+        else:
+            yield None, offset, encoded if header.type == 'OSMData' else None
+    if first:
+        raise ValueError('Empty OSM PBF file')
+
+
+def blocks(stream, on_read=None):
+    for info, _, encoded in blobs(stream):
+        if info is not None:
             if info.HasField('bbox'):
                 b = info.bbox
                 yield 'bounds', None, (b.left/1e9, b.bottom/1e9, b.right/1e9, b.top/1e9), None
-        elif header.type == 'OSMData':
+        elif encoded is not None:
             yield from primitives(message(PrimitiveBlock, payload(message(Blob, encoded))))
         if on_read:
             on_read(stream.tell())
         yield None
-    if first:
-        raise ValueError('Empty OSM PBF file')
 
 
 def primitives(block):

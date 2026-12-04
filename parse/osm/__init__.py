@@ -134,6 +134,14 @@ class Osm:
         paths = kwargs.get("extract_paths")
         progress = kwargs.get("progress")
         source = source_records(paths or (filepath,), read_records, progress)
+        if binary and bounds is not None and (not paths or len(paths) == 1):
+            try:
+                from .pbf.filtered import filtered_records
+            except ModuleNotFoundError as exc:
+                if exc.name != 'numpy':
+                    raise
+            else:
+                source = filtered_records(paths[0] if paths else filepath, bounds, progress)
         if binary or bounds is not None:
             from .selection import ordered_records
             self.app.loadMissingMembers = False

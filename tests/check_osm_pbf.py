@@ -59,6 +59,68 @@ class PbfChecks(unittest.TestCase):
             self.assertTrue(all(total == size for label, done, total in updates if label == 'Reading OSM'))
             self.assertIn(('Loading nodes', 1, 1), updates)
 
+    def test_dense_spatial_prefilter(self):
+        filtered = importlib.import_module(pbf.__name__ + '.filtered')
+        path = args.artifacts / 'dense-spatial.osm.pbf'
+        target = (10., 20., 11., 21.)
+        # Split outer ring surrounds the box, with all four edges outside.
+        # A separate road crosses the selection, and a remote building part is
+        # retained through a nested relation. Nodes 11 and 12 span the date line.
+        coords = [(9,19),(12,19),(12,22),(9,22),(8,20.5),(13,20.5),
+                  (11,21),(40,40),(41,41),(42,40),(179,0),(-179,0),(50,50),
+                  (9.5,19.5),(11.5,19.5),(11.5,21.5),(9.5,21.5)]
+        def delta(values):
+            return [value-previous for value,previous in zip(values, [0]+values[:-1])]
+        strings = [b'',b'building',b'yes',b'type',b'multipolygon',b'outer',
+                   b'part',b'outline',b'name',b'Point',b'inner']
+        def block():
+            value = schema.PrimitiveBlock()
+            value.stringtable.s.extend(strings)
+            return value
+        ns, ws, rs = block(), block(), block()
+        dense = ns.primitivegroup.add().dense
+        dense.id.extend([1]*len(coords))
+        dense.lon.extend(delta([round(x*1e7) for x,y in coords]))
+        dense.lat.extend(delta([round(y*1e7) for x,y in coords]))
+        for i in range(len(coords)):
+            dense.keys_vals.extend([8,9 if i else 0,0])
+        group = ws.primitivegroup.add()
+        for i, refs in enumerate(([1,2],[2,3],[3,4],[4,1],[5,6],[8,9,10,8],[11,12],[12,13],[14,15,16,17,14])):
+            group.ways.add(id=20+i, refs=delta(refs), keys=[1],vals=[2])
+        group = rs.primitivegroup.add()
+        group.relations.add(id=100,keys=[3,1],vals=[4,2],roles_sid=[5]*4,
+                            memids=[20,1,1,1],types=[1]*4)
+        group.relations.add(id=101,keys=[3],vals=[1],roles_sid=[7,6],memids=[100,-75],types=[2,1])
+        group.relations.add(id=102,keys=[3],vals=[4],roles_sid=[5]*4+[10],
+                            memids=[20,1,1,1,5],types=[1]*5)
+        header = frame('OSMHeader', schema.HeaderBlock())
+        def check(bounds):
+            def selected(source):
+                return [r for r in selection.ordered_records(source, bounds) if r is not None]
+            reference = selected(pbf.records(path))
+            self.assertEqual(selected(filtered.filtered_records(path,bounds,None)), reference)
+        path.write_bytes(header + b''.join(frame('OSMData',b) for b in (ns,ws,rs)))
+        with patch.object(filtered,'records',side_effect=AssertionError('unexpected fallback')):
+            for bounds in (target,(179.4,-1,180,1),(-180,-1,-179.4,1),(-1,-1,1,1),
+                           (10.5,20.5,11,21),(80,70,81,71),(-180,-90,180,90)):
+                check(bounds)
+        ws.primitivegroup[0].ways.add(id=29,refs=[1,500])
+        path.write_bytes(header + b''.join(frame('OSMData',b) for b in (ns,ws,rs)))
+        check(target)
+        # Reordered data and non-default coordinates must still load correctly.
+        ns.lon_offset = 100
+        path.write_bytes(header + b''.join(frame('OSMData',b) for b in (ws,ns,rs)))
+        check(target)
+
+    def test_andorra_spatial_prefilter_matches_all_selected_records(self):
+        filtered = importlib.import_module(pbf.__name__ + '.filtered')
+        bounds = (1.516,42.498,1.53,42.513)
+        def selected(source):
+            return [r for r in selection.ordered_records(source,bounds) if r is not None]
+        expected = selected(pbf.records(andorra))
+        with patch.object(filtered,'records',side_effect=AssertionError('unexpected fallback')):
+            self.assertEqual(selected(filtered.filtered_records(andorra,bounds,None)),expected)
+
     def test_andorra_matches_reference_xml(self):
         # Reference digest from the matching XML snapshot, including all member
         # roles, node coordinates, ordered refs and tags, independent of metadata.
