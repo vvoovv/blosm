@@ -191,11 +191,11 @@ class OsmImport:
             received = path.stat().st_size / 1e6
             amount = f'{received:.1f} MB' if size is None else f'{received:.1f} / {size / 1e6:.1f} MB'
             return f'{self.phase}  {amount}'
-        return self.phase
+        return self.phase if self.phase.endswith((".", "?", "!")) else self.phase + "..."
 
     def parse_file(self, osm, path, **options):
         def progress(stage, done=0, total=0):
-            self.parse_status = f'{stage}  {min(100, 100 * done // total)}%' if total else stage
+            self.parse_status = f'{stage}  {min(100, 100 * done // total)}%' if total else stage + '...'
             if total and stage in ('Reading PBF header', 'Reading nodes', 'Reading ways', 'Reading relations'):
                 self.parse_status += ' of file'
         try:
