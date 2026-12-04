@@ -418,8 +418,8 @@ class OsmImport:
                     raise RuntimeError(f'{message} Select Regional extracts and retry the import.') from exc
                 yield from self.confirm(message,
                     'Use cached regional extracts or download up to 1 GB from geofabrik.de.\n'
-                    'Importing this area can take longer than a database server import,\n'
-                    'even with cached files.',
+                    'Regional extracts typically take longer to import than data from\n'
+                    'the database server, even with cached files.',
                     'Switch to Regional extracts and retry')
                 self.scene.blosm.osmSource = self.settings['osmSource'] = app.osmSource = 'extracts'
         if app.osmSource == 'extracts':
