@@ -766,7 +766,7 @@ class BlosmProperties(bpy.types.PropertyGroup):
         name = "Import OpenStreetMap from",
         items = (
             ("server", "Database server", "Request the selected area from an OpenStreetMap database server", 0),
-            ("extracts", "Regional extracts", "Use cached regional files or download missing files from Geofabrik. Regional extracts typically take longer to import than data from the database server, even with cached files.", 2),
+            ("extracts", "Regional extracts", "Use cached regional files or download missing files from Geofabrik. Importing the selected area from regional extracts typically takes longer than using the database server, even with cached files.", 2),
             ("file", "Local file", "Import an OSM XML or PBF file from disk", 1)
         ),
         description = "Source of OpenStreetMap data",
