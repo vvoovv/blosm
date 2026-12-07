@@ -205,7 +205,9 @@ def _tick():
         if controller is not None:
             controller.adapter.job.error = exc
             controller.close()
-    return 0.03 if active is not None else None
+    if active is None:
+        return None
+    return 0.15 if getattr(active.adapter, 'blocking_status', None) else 0.03
 
 
 def _reap():

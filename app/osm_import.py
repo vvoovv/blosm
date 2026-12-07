@@ -103,7 +103,10 @@ class OsmJob(Job):
             self.replies.append((self.awaited, None, exc))
 
     def step_from_timer(self):
+        was_ready = bool(self.session.extract_paths)
         self.step()
+        if self.session.extract_paths and not was_ready and not self.session.requested:
+            return  # Let Blender paint the blocking status before draining this job.
         # The timer owns acquisition and the fallback dialog. Once the files
         # are local, honor the same progressive setting as a local PBF import.
         while self.session.extract_paths and not self.session.requested and not self.done and not self.waiting:
@@ -439,6 +442,9 @@ class OsmImport:
                 self, Path(app.dataDir) / app.osmDir / 'geofabrik',
                 (app.minLon, app.minLat, app.maxLon, app.maxLat))
             app.osmFilepath = str(self.extract_paths[0])
+            if not self.requested:
+                self.blocking_status = 'Importing OSM from regional extracts...'
+                yield YieldToUI()
         self.osm = osm = Osm(app)
         if setup_path:
             from ..util.setup_script import load_setup_script

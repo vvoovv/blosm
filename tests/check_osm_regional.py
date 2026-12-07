@@ -275,7 +275,7 @@ class RegionalChecks(unittest.TestCase):
             session.cancel()
             session.finish(silent=True)
 
-    def test_cached_retry_finishes_without_another_timer_tick(self):
+    def test_cached_retry_yields_for_status_before_blocking(self):
         self.plan([self.west,self.east], self.bounds)
         directory = self.cache / 'pbf'
         directory.mkdir()
@@ -302,6 +302,10 @@ class RegionalChecks(unittest.TestCase):
                         break
                 prompt.assert_called_once()
                 self.assertEqual(len(session.extract_paths), 2)
+                self.assertFalse(session.job.done)
+                self.assertEqual(session.blocking_status, 'Importing OSM from regional extracts...')
+                paint.assert_not_called()
+                session.job.step_from_timer()
                 paint.assert_called_once_with('Importing OSM from regional extracts...')
                 self.assertTrue(session.job.done)
                 self.assertIsNone(session.job.error)

@@ -259,12 +259,13 @@ class BLOSM_OT_ImportData(bpy.types.Operator):
 
     def invoke(self, context, event):
         settings = context.scene.blosm
-        if (settings.dataType != 'osm' or settings.osmSource != 'file' or
+        if (settings.dataType != 'osm' or settings.osmSource not in ('file', 'extracts') or
                 settings.progressiveImport or settings.commandLineMode or bpy.app.background):
             return self.execute(context)
         self._timer = context.window_manager.event_timer_add(0.15, window=context.window)
         context.window_manager.modal_handler_add(self)
-        progressiveImport.blocking_status = 'Importing OSM from local file...'
+        source = 'local file' if settings.osmSource == 'file' else 'regional extracts'
+        progressiveImport.blocking_status = f'Importing OSM from {source}...'
         progressiveImport.redraw()
         return {'RUNNING_MODAL'}
 
