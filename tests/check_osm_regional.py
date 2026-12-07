@@ -351,6 +351,25 @@ class RegionalChecks(unittest.TestCase):
                                        (401,b'',False), (503,b'',True)]:
             self.assertEqual(runtime.offer_extracts(HTTPError('',status,'',{},io.BytesIO(body))), expected)
 
+    def test_snapshot_merge(self):
+        parser = importlib.import_module(PACKAGE + '.parse.osm')
+        a, b = self.root/'a.pbf', self.root/'b.pbf'
+        def write(path, stamp, moved):
+            header = schema.HeaderBlock()
+            if stamp is not None:
+                header.osmosis_replication_timestamp = stamp
+            content = extract((1,2,3,4), conflicting=moved)
+            path.write_bytes(frame('OSMHeader',header) + content[len(frame('OSMHeader',schema.HeaderBlock())):])
+        write(a, 100, False)
+        write(b, 200, True)
+        for paths in ((a,b),(b,a)):
+            result = list(selection.ordered_records(parser.snapshot_records(paths,None),merge=True))
+            self.assertIn(('node',1,(1e-7,0.),None,True), result)
+        for stamp in (200,None):
+            write(a,stamp,False)
+            with self.assertRaisesRegex(ValueError, r'Conflicting copies of OSM node 1.*a.pbf.*b.pbf'):
+                list(selection.ordered_records(parser.snapshot_records((b,a),None),merge=True))
+
     def test_conflicting_duplicates_in_either_order(self):
         a, b = extract((1,2,3)), extract((1,3,4), conflicting=True)
         merged = (r for content in (a, extract((1,3,4))) for r in pbf.blocks(io.BytesIO(content)))

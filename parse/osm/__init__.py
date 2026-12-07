@@ -46,6 +46,29 @@ def source_records(paths, reader, progress):
         completed += size
 
 
+def snapshot_records(paths, progress):
+    from .pbf import blobs, records
+
+    snapshots = {}
+    for path in paths:
+        with open(path, 'rb') as stream:
+            header, _, _ = next(blobs(stream))
+            snapshots[path] = (header.osmosis_replication_timestamp
+                               if header.HasField('osmosis_replication_timestamp') else None)
+
+    # Unknown dates must match every overlapping copy. Read those first,
+    # then newest first so the retained dated record is always the winner.
+    def priority(path):
+        stamp = snapshots[path]
+        return (stamp is not None, -(stamp or 0), str(path))
+
+    def read(path, on_read=None):
+        yield 'snapshot', path, snapshots[path], None
+        yield from records(path, on_read)
+
+    yield from source_records(sorted(paths, key=priority), read, progress)
+
+
 class Osm:
     """
     Representation of data in an OSM file
@@ -134,7 +157,9 @@ class Osm:
         paths = kwargs.get("extract_paths")
         progress = kwargs.get("progress")
         source = source_records(paths or (filepath,), read_records, progress)
-        if binary and bounds is not None and (not paths or len(paths) == 1):
+        if binary and paths and len(paths) > 1:
+            source = snapshot_records(paths, progress)
+        elif binary and bounds is not None:
             try:
                 from .pbf.filtered import filtered_records
             except ModuleNotFoundError as exc:

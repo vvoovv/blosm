@@ -81,8 +81,13 @@ def stage(db, records, bounds, merge):
         CREATE TABLE relations(id PRIMARY KEY, members TEXT, tags TEXT) WITHOUT ROWID;
     """)
     fields = {'node': 'id,x,y,tags,hit,needed', 'way': 'id,refs,tags', 'relation': 'id,members,tags'}
+    sources = [(None, None)]
+    source = 0
     inserts, lookups = {}, {}
     for kind, columns in fields.items():
+        if merge:
+            db.execute(f'ALTER TABLE {kind}s ADD COLUMN source INTEGER')
+            columns += ',source'
         placeholders = ','.join('?' for _ in columns.split(','))
         inserts[kind] = f'INSERT INTO {kind}s({columns}) VALUES ({placeholders})'
         if merge:
@@ -94,6 +99,10 @@ def stage(db, records, bounds, merge):
         if record is None:
             continue
         kind, identity, data, tags = record
+        if kind == 'snapshot':
+            source = len(sources)
+            sources.append((identity, data))
+            continue
         encoded = json.dumps(tags, sort_keys=merge) if tags else None
         if kind == 'node':
             hit = bounds is None or inside(data, bounds)
@@ -109,10 +118,17 @@ def stage(db, records, bounds, merge):
                 yield (*record, True)
             continue
 
+        if merge:
+            values += (source,)
         if not db.execute(inserts[kind], values).rowcount:
             previous = db.execute(lookups[kind], (identity,)).fetchone()
-            if previous != values:
-                raise ValueError(f'Conflicting copies of OSM {kind} {identity}. '
+            if previous[:-1] != values[:-1]:
+                old_path, old_date = sources[previous[-1]]
+                path, date = sources[source]
+                if old_date is not None and date is not None and old_date > date:
+                    continue
+                files = f' in {old_path} and {path}' if path is not None else ''
+                raise ValueError(f'Conflicting copies of OSM {kind} {identity}{files}. '
                                  'Refresh the regional extracts together and retry.')
 
     if merge and bounds is not None:
@@ -148,7 +164,7 @@ def select_relations(db, progress):
     selected = set()
     parents = defaultdict(list)
     for i, (identity, encoded, tags) in counted_rows(
-            db, '*', 'relations', progress, 'Filtering relations', 128):
+            db, 'id,members,tags', 'relations', progress, 'Filtering relations', 128):
         building = json.loads(tags)['type'] == 'building'
         endpoints = set()
         touched = odd = missing = False
@@ -236,7 +252,7 @@ def ordered_records(records, bounds=None, *, merge=False, progress=None):
             if i % 128 == 0:
                 yield None
         for i, (identity, members, tags) in counted_rows(
-                db, '*', 'relations', progress, 'Loading relations', 128, order):
+                db, 'id,members,tags', 'relations', progress, 'Loading relations', 128, order):
             if bounds is None or identity in relations:
                 yield 'relation', identity, json.loads(members), json.loads(tags) if tags else None, True
             if i % 128 == 0:
