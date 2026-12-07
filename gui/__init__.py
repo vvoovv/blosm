@@ -417,6 +417,7 @@ class BLOSM_PT_Extent(bpy.types.Panel):
             box.prop(addon, 'progressiveImport')
         row = box.row(align=True)
         row.prop(addon, "dataType", text="")
+        row.operator_context = 'INVOKE_DEFAULT'
         row.operator("blosm.import_data", text="import")
         if progressiveImport.blocking_status:
             box.label(text=progressiveImport.blocking_status)

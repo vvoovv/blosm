@@ -25,7 +25,7 @@ def _revision(adapter):
 
 def is_busy():
     from ..app.blender import app
-    return active is not None or getattr(app, 'overlay_running', False)
+    return active is not None or blocking_status is not None or getattr(app, 'overlay_running', False)
 
 
 @contextmanager

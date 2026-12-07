@@ -257,6 +257,31 @@ class BLOSM_OT_ImportData(bpy.types.Operator):
     def poll(cls, context):
         return not progressiveImport.is_busy()
 
+    def invoke(self, context, event):
+        settings = context.scene.blosm
+        if (settings.dataType != 'osm' or settings.osmSource != 'file' or
+                settings.progressiveImport or settings.commandLineMode or bpy.app.background):
+            return self.execute(context)
+        self._timer = context.window_manager.event_timer_add(0.15, window=context.window)
+        context.window_manager.modal_handler_add(self)
+        progressiveImport.blocking_status = 'Importing OSM from local file...'
+        progressiveImport.redraw()
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        if event.type == 'ESC':
+            self.cancel(context)
+            return {'CANCELLED'}
+        if event.type == 'TIMER' and self._timer.time_duration >= self._timer.time_step:
+            self.cancel(context)
+            return self.execute(context)
+        return {'RUNNING_MODAL'}
+
+    def cancel(self, context):
+        context.window_manager.event_timer_remove(self._timer)
+        progressiveImport.blocking_status = None
+        progressiveImport.redraw()
+
     def execute(self, context):
         if progressiveImport.is_busy():
             self.report({'WARNING'}, 'A Blosm import is already running')
