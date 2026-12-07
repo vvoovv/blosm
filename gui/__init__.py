@@ -418,7 +418,10 @@ class BLOSM_PT_Extent(bpy.types.Panel):
         row = box.row(align=True)
         row.prop(addon, "dataType", text="")
         row.operator("blosm.import_data", text="import")
-        if progressiveImport.active is not None:
+        if progressiveImport.blocking_status:
+            box.label(text=progressiveImport.blocking_status)
+            box.label(text="Blender will respond when the import finishes.")
+        elif progressiveImport.active is not None:
             box.label(text=progressiveImport.active.status)
             box.operator('blosm.cancel_progressive', text='Cancel import', icon='CANCEL')
 

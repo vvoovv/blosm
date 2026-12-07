@@ -463,6 +463,10 @@ class OsmImport:
         flat = app.mode is app.realistic and app.forests
         extent = flat and app.osmSource == 'file' and bounds is None
         self.phase = 'Parsing OSM'
+        if (not self.requested and not self.settings['commandLineMode'] and not bpy.app.background
+                and (self.extract_paths or app.osmSource == 'file')):
+            source = 'regional extracts' if self.extract_paths else 'local file'
+            driver.show_blocking_status(f'Importing OSM from {source}...')
         yield from self.parse_file(osm, app.osmFilepath, forceExtentCalculation=extent, bounds=bounds,
                                    extract_paths=self.extract_paths)
         # Intersecting ways and polygons retain their nodes even when every

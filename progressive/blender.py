@@ -12,6 +12,7 @@ from bpy.app.handlers import persistent
 from ..downloads.transport import reap
 
 active = None
+blocking_status = None
 
 
 def _revision(adapter):
@@ -86,6 +87,20 @@ def redraw():
         for area in window.screen.areas:
             if area.type == 'VIEW_3D':
                 area.tag_redraw()
+
+
+def show_blocking_status(message):
+    # Paint the panel once before the synchronous import takes the UI thread.
+    global blocking_status
+    if bpy.app.background or not bpy.ops.wm.redraw_timer.poll():
+        return
+    blocking_status = message
+    try:
+        redraw()
+        bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=1)
+    finally:
+        blocking_status = None
+        redraw()
 
 
 def start(adapter, context):

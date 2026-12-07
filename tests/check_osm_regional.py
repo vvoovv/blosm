@@ -294,13 +294,15 @@ class RegionalChecks(unittest.TestCase):
             yield runtime.YieldToUI()
         try:
             with patch.object(runtime, 'bpy', ui), patch.object(session, 'confirm', side_effect=confirm) as prompt, \
-                    patch.object(runtime, 'DownloadTransport', return_value=stalled):
+                    patch.object(runtime, 'DownloadTransport', return_value=stalled), \
+                    patch.object(runtime.driver, 'show_blocking_status') as paint:
                 for _ in range(50):
                     session.job.step_from_timer()
                     if session.extract_paths or session.job.done:
                         break
                 prompt.assert_called_once()
                 self.assertEqual(len(session.extract_paths), 2)
+                paint.assert_called_once_with('Importing OSM from regional extracts...')
                 self.assertTrue(session.job.done)
                 self.assertIsNone(session.job.error)
                 self.assertEqual(sum(len(obj.data.polygons) for obj in meshes()), 1)
