@@ -262,9 +262,14 @@ class BLOSM_OT_ImportData(bpy.types.Operator):
         if (settings.dataType != 'osm' or settings.osmSource not in ('file', 'extracts') or
                 settings.progressiveImport or settings.commandLineMode or bpy.app.background):
             return self.execute(context)
+        self._defer_osm = True
+        return self.execute(context)
+
+    def wait_for_osm_redraw(self, context, session):
+        self._pending_osm = session
         self._timer = context.window_manager.event_timer_add(0.15, window=context.window)
         context.window_manager.modal_handler_add(self)
-        source = 'local file' if settings.osmSource == 'file' else 'regional extracts'
+        source = 'local file' if session.settings['osmSource'] == 'file' else 'regional extracts'
         progressiveImport.blocking_status = f'Importing OSM from {source}...'
         progressiveImport.redraw()
         return {'RUNNING_MODAL'}
@@ -274,11 +279,21 @@ class BLOSM_OT_ImportData(bpy.types.Operator):
             self.cancel(context)
             return {'CANCELLED'}
         if event.type == 'TIMER' and self._timer.time_duration >= self._timer.time_step:
-            self.cancel(context)
-            return self.execute(context)
+            from .app.osm_import import run_osm_session
+            session = self._pending_osm
+            self._end_redraw_wait(context)
+            return run_osm_session(self, context, session)
         return {'RUNNING_MODAL'}
 
     def cancel(self, context):
+        session = self._pending_osm
+        self._end_redraw_wait(context)
+        session.cancel()
+        session.finish(silent=True)
+
+    def _end_redraw_wait(self, context):
+        self._pending_osm = None
+        self._defer_osm = False
         context.window_manager.event_timer_remove(self._timer)
         progressiveImport.blocking_status = None
         progressiveImport.redraw()
@@ -319,7 +334,7 @@ class BLOSM_OT_ImportData(bpy.types.Operator):
     
     def importOsm(self, context):
         from .app.osm_import import import_osm
-        return import_osm(self, context)
+        return import_osm(self, context, defer_redraw=getattr(self, "_defer_osm", False))
 
     def getCenterLatLon(self, context):
         a = blenderApp.app

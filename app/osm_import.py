@@ -656,7 +656,7 @@ class OsmImport:
         return last_result
 
 
-def import_osm(operator, context):
+def import_osm(operator, context, *, defer_redraw=False):
     requested = context.scene.blosm.progressiveImport and not context.scene.blosm.commandLineMode
     if requested and (bpy.app.background or context.window is None):
         operator.report({'ERROR'}, 'Progressive import requires an interactive Blender window. Disable Progressive import for background jobs.')
@@ -667,6 +667,18 @@ def import_osm(operator, context):
     if not requested and context.mode != 'OBJECT':
         operator.setObjectMode(context)
     session = OsmImport(context)
+    session.job.step(max_steps=1)
+    if session.job.done:
+        result = session.finish(silent=True)
+        operator.report({'ERROR'}, result['message'])
+        return {'CANCELLED'}
+    if defer_redraw:
+        return operator.wait_for_osm_redraw(context, session)
+    return run_osm_session(operator, context, session)
+
+
+def run_osm_session(operator, context, session):
+    requested = session.progressive
     interactive_network = (context.scene.blosm.osmSource != 'file' and not bpy.app.background
                            and context.window is not None and not context.scene.blosm.commandLineMode)
     use_timer = requested or interactive_network
@@ -676,8 +688,6 @@ def import_osm(operator, context):
         while not (session.extract_paths or session.job.waiting or session.job.done):
             session.job.step(max_steps=1)
         use_timer = session.job.waiting
-    elif use_timer:
-        session.job.step(max_steps=1)
     if use_timer:
         if session.job.done:
             result = session.finish(silent=True)
