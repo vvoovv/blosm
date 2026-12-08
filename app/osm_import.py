@@ -204,7 +204,8 @@ class OsmImport:
         def progress(stage, done=0, total=0):
             self.parse_status = f'{stage}: {min(100, 100 * done // total)}%' if total else stage + '...'
             if total and stage in ('Reading PBF header', 'Reading nodes', 'Reading ways', 'Reading relations'):
-                self.parse_status += ' of file'
+                paths = options.get('extract_paths')
+                self.parse_status += ' of files' if paths and len(paths) > 1 else ' of file'
         try:
             yield from osm.parse_steps(path, progress=progress, **options)
         finally:

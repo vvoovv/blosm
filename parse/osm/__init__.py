@@ -46,8 +46,8 @@ def source_records(paths, reader, progress):
         completed += size
 
 
-def snapshot_records(paths, progress):
-    from .pbf import blobs, records
+def ordered_snapshots(paths):
+    from .pbf import blobs
 
     snapshots = {}
     for path in paths:
@@ -62,11 +62,18 @@ def snapshot_records(paths, progress):
         stamp = snapshots[path]
         return (stamp is not None, -(stamp or 0), str(path))
 
+    return {path: snapshots[path] for path in sorted(paths, key=priority)}
+
+
+def snapshot_records(paths, progress):
+    from .pbf import records
+    snapshots = ordered_snapshots(paths)
+
     def read(path, on_read=None):
         yield 'snapshot', path, snapshots[path], None
         yield from records(path, on_read)
 
-    yield from source_records(sorted(paths, key=priority), read, progress)
+    yield from source_records(snapshots, read, progress)
 
 
 class Osm:
@@ -157,20 +164,26 @@ class Osm:
         paths = kwargs.get("extract_paths")
         progress = kwargs.get("progress")
         source = source_records(paths or (filepath,), read_records, progress)
-        if binary and paths and len(paths) > 1:
+        multiple = bool(paths and len(paths) > 1)
+        if binary and multiple:
             source = snapshot_records(paths, progress)
-        elif binary and bounds is not None:
+        if binary and bounds is not None:
             try:
                 from .pbf.filtered import filtered_records
+                if multiple:
+                    from .pbf.regional import regional_records
             except ModuleNotFoundError as exc:
                 if exc.name != 'numpy':
                     raise
             else:
-                source = filtered_records(paths[0] if paths else filepath, bounds, progress)
+                if multiple:
+                    source = regional_records(paths, bounds, progress)
+                else:
+                    source = filtered_records(paths[0] if paths else filepath, bounds, progress)
         if binary or bounds is not None:
             from .selection import ordered_records
             self.app.loadMissingMembers = False
-            records = ordered_records(source, bounds, merge=bool(paths and len(paths) > 1), progress=progress)
+            records = ordered_records(source, bounds, merge=multiple, progress=progress)
         else:
             records = ((*record, True) if record is not None else None for record in source)
         for record in records:

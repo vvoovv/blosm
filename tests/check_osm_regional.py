@@ -62,6 +62,45 @@ def extract(ids, conflicting=False):
     return frame('OSMHeader', schema.HeaderBlock()) + frame('OSMData', block)
 
 
+def dense_extract(path, stamp, nodes, ways=(), relations=()):
+    """Write sorted dense groups, including incomplete cross-file geometries."""
+    def delta(values):
+        return [v - prior for v, prior in zip(values, [0] + values[:-1])]
+
+    def block():
+        value = schema.PrimitiveBlock()
+        value.stringtable.s.extend([b'', b'type', b'multipolygon', b'outer', b'building', b'outline'])
+        return value
+
+    header = schema.HeaderBlock()
+    if stamp is not None:
+        header.osmosis_replication_timestamp = stamp
+    chunks = [frame('OSMHeader', header)]
+    if nodes:
+        value = block()
+        dense = value.primitivegroup.add().dense
+        for column, values in ((dense.id, [n[0] for n in nodes]),
+                               (dense.lon, [round(n[1]*1e7) for n in nodes]),
+                               (dense.lat, [round(n[2]*1e7) for n in nodes])):
+            column.extend(delta(values))
+        chunks.append(frame('OSMData', value))
+    if ways:
+        value = block()
+        group = value.primitivegroup.add()
+        for identity, refs in ways:
+            group.ways.add(id=identity, refs=delta(refs))
+        chunks.append(frame('OSMData', value))
+    if relations:
+        value = block()
+        group = value.primitivegroup.add()
+        for identity, kind, members in relations:
+            group.relations.add(id=identity, keys=[1], vals=[kind],
+                                types=[m[0] for m in members], roles_sid=[m[1] for m in members],
+                                memids=delta([m[2] for m in members]))
+        chunks.append(frame('OSMData', value))
+    path.write_bytes(b''.join(chunks))
+
+
 class RegionalChecks(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir=args.artifacts)
@@ -350,6 +389,61 @@ class RegionalChecks(unittest.TestCase):
         for status, body, expected in [(400,b'too many nodes',True), (400,b'invalid query',False),
                                        (401,b'',False), (503,b'',True)]:
             self.assertEqual(runtime.offer_extracts(HTTPError('',status,'',{},io.BytesIO(body))), expected)
+
+    def test_spatial_merge_across_three_files(self):
+        regional = importlib.import_module(pbf.__name__ + '.regional')
+        parser = importlib.import_module(PACKAGE + '.parse.osm')
+        a, b, c = [self.root / (name+'.pbf') for name in 'abc']
+        # The four sides of a ring are in different files. Node 5 moves from
+        # east to west in the newest snapshot, making old way 14 cross the box.
+        dense_extract(a, 100, [(1,9,19),(2,12,19),(5,14,20.5),(6,15,20.5),(10,60,60)],
+                      [(11,[1,2]),(14,[5,6]),(15,[1,999]),(19,[10,10])])
+        dense_extract(b, 200, [(3,12,22),(4,9,22),(10,60,60)], [(12,[2,3]),(13,[3,4,1])],
+                      [(30,2,[(1,3,11),(1,3,12),(1,3,13)])])
+        dense_extract(c, 300, [(5,8,20.5),(7,179,0),(8,-179,0)], [(16,[7,8]),(19,[5,5])],
+                      [(31,4,[(2,5,30)])])
+        for bounds in [(10,20,11,21), (179.5,-1,180,1), (50,50,51,51)]:
+            def select(source):
+                return [r for r in selection.ordered_records(source,bounds,merge=True) if r]
+            expected = select(parser.snapshot_records((a,b,c),None))
+            with patch.object(regional, 'snapshot_records', side_effect=AssertionError('unexpected fallback')):
+                for paths in ((a,b,c),(c,b,a)):
+                    actual = select(regional.regional_records(paths,bounds,None))
+                    self.assertEqual(actual,expected)
+            if bounds[0] == 10:
+                selected = {(r[0],r[1]) for r in actual if r[-1]}
+                self.assertTrue({('way',14),('relation',30),('relation',31)} <= selected)
+
+    def test_spatial_merge_fallback_keeps_cross_file_dependencies(self):
+        regional = importlib.import_module(pbf.__name__ + '.regional')
+        parser = importlib.import_module(PACKAGE + '.parse.osm')
+        a, b = self.root/'dense.pbf', self.root/'mixed.pbf'
+        dense_extract(a,None,[(1,0,0)])
+        # Ordinary nodes and a mixed primitive group require the general reader.
+        b.write_bytes(extract((2,3,4)))
+        def selected(source):
+            return [r for r in selection.ordered_records(source,self.bounds,merge=True) if r]
+        expected = selected(parser.snapshot_records((a,b),None))
+        with patch.object(regional, 'snapshot_records', wraps=parser.snapshot_records) as fallback:
+            self.assertEqual(selected(regional.regional_records((a,b),self.bounds,None)),expected)
+            fallback.assert_called_once()
+        self.assertIn(('node',1), [(r[0],r[1]) for r in expected])
+
+    def test_spatial_merge_checks_distant_ambiguous_duplicates(self):
+        regional = importlib.import_module(pbf.__name__ + '.regional')
+        a, b = self.root/'a.pbf', self.root/'b.pbf'
+        for stamp in (200,None):
+            for conflict in ('node','way','relation'):
+                for path, changed in ((a,False),(b,True)):
+                    moved = changed and conflict == 'node'
+                    reverse = changed and conflict == 'way'
+                    member = changed and conflict == 'relation'
+                    dense_extract(path, stamp if path == a else 200, [(1,80+int(moved),20),(2,85,21)],
+                                  [(3,[2,1] if reverse else [1,2])],[(4,2,[(1,3,3+int(member))])])
+                with patch.object(regional, 'snapshot_records', side_effect=AssertionError('unexpected fallback')):
+                    with self.assertRaisesRegex(ValueError,'Conflicting copies of OSM '+conflict):
+                        source = regional.regional_records((b,a),self.bounds,None)
+                        list(selection.ordered_records(source,self.bounds,merge=True))
 
     def test_snapshot_merge(self):
         parser = importlib.import_module(PACKAGE + '.parse.osm')

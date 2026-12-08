@@ -80,7 +80,8 @@ class Index:
         self.file.write(ids.tobytes())
         start = len(self.codes)
         self.codes.extend(codes.tobytes())
-        self.blocks.append((frame, slice(start, len(self.codes))))
+        if frame is not None:
+            self.blocks.append((frame, slice(start, len(self.codes))))
 
     def seal(self):
         if self.ids is None:
@@ -136,7 +137,7 @@ def project_dense(data, bounds):
     return ids, codes
 
 
-def project_ways(items, nodes):
+def project_ways(items, nodes, *, allow_missing=False):
     ids, packed, lengths = [], [], []
     for item in items:
         identity = refs = None
@@ -158,17 +159,25 @@ def project_ways(items, nodes):
     starts = np.r_[0, np.cumsum(lengths)[:-1]]
     sums = np.cumsum(packed_deltas(b''.join(packed)))
     refs = sums - np.repeat(np.r_[0, sums[starts[1:] - 1]], lengths)
-    positions = nodes.locate(refs, require_all=True)
-    codes = np.bitwise_and.reduceat(nodes.codes[positions], starts)
+    if allow_missing:
+        # An incomplete way remains a candidate for the exact selector.
+        positions = np.searchsorted(nodes.ids, refs)
+        present = positions < len(nodes.ids)
+        present[present] = nodes.ids[positions[present]] == refs[present]
+        sides = np.zeros(len(refs), dtype=np.uint8)
+        sides[present] = nodes.codes[positions[present]]
+    else:
+        sides = nodes.codes[nodes.locate(refs, require_all=True)]
+    codes = np.bitwise_and.reduceat(sides, starts)
     codes[(codes & HEMISPHERES) == 0] = 0
     return np.asarray(ids, dtype=np.int64), codes & SPATIAL
 
 
-def index_snapshot(stream, bounds, nodes, ways, relations, progress):
+def geometry_blocks(stream, bounds, progress, *, prefer_full_scan=False):
     size = fstat(stream.fileno()).st_size
     stage = 'Reading PBF header'
     for header, offset, encoded in blobs(stream, offsets=True):
-        if header is not None and header.HasField('bbox'):
+        if prefer_full_scan and header is not None and header.HasField('bbox'):
             box = header.bbox
             if (bounds[0] <= box.left/1e9 and bounds[1] <= box.bottom/1e9 and
                     bounds[2] >= box.right/1e9 and bounds[3] >= box.top/1e9):
@@ -194,24 +203,38 @@ def index_snapshot(stream, bounds, nodes, ways, relations, progress):
             frame = offset, len(encoded)
             if kinds == {2} and len(items) == 1:
                 stage = 'Reading nodes'
-                nodes.append(*project_dense(items[0][1], bounds), frame)
+                yield 'node', items[0][1], frame
             elif kinds == {3}:
                 stage = 'Reading ways'
-                nodes.seal()
-                ways.append(*project_ways((v for _, v in items), nodes), frame)
+                yield 'way', (v for _, v in items), frame
             elif kinds == {4}:
                 stage = 'Reading relations'
-                for record in primitives(message(PrimitiveBlock, raw)):
-                    kind, identity, members, tags = record
-                    if tags and tags.get('type') in ('multipolygon', 'boundary', 'building'):
-                        if identity in relations:
-                            raise UseGeneralReader
-                        relations[identity] = record
+                yield 'relation', raw, frame
             else:
                 raise UseGeneralReader
         if progress:
             progress(stage, stream.tell(), size)
         yield None
+
+
+def index_snapshot(stream, bounds, nodes, ways, relations, progress):
+    for block in geometry_blocks(stream, bounds, progress, prefer_full_scan=True):
+        if block is None:
+            yield None
+            continue
+        kind, data, frame = block
+        if kind == 'node':
+            nodes.append(*project_dense(data, bounds), frame)
+        elif kind == 'way':
+            nodes.seal()
+            ways.append(*project_ways(data, nodes), frame)
+        else:
+            for record in primitives(message(PrimitiveBlock, data)):
+                _, identity, members, tags = record
+                if tags and tags.get('type') in ('multipolygon', 'boundary', 'building'):
+                    if identity in relations:
+                        raise UseGeneralReader
+                    relations[identity] = record
     nodes.seal()
     ways.seal()
 
