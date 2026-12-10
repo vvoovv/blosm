@@ -74,6 +74,8 @@ class PadlBuildingManager(Manager):
         # private scene; transient ownership removes them on teardown/history.
         # Each read releases its borrowed building mesh before the next yield.
         progressive = session is not None
+        if progressive:
+            session.begin_render_progress('Creating buildings', len(groups))
         with ExitStack() as batch:
             if groups:
                 def begin():
