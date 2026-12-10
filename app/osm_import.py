@@ -20,11 +20,12 @@ import bpy
 from .blender import app
 from ..downloads import Request, DownloadError
 from ..downloads.transport import DownloadTransport
-from ..parse.osm import Osm
+from ..parse.osm import Osm, xml
 from ..progressive.core import Job, LazyTransport, YieldToUI
 from ..progressive.ownership import Ownership, alive
 from ..progressive import blender as driver
 from ..renderer import Renderer
+from ..util.geometry_nodes import getGnModifierState
 
 last_result = None
 
@@ -33,11 +34,51 @@ def result_message(result):
     """Keep original Blosm diagnostics visible in both import drivers."""
     if result.get('preliminary_failure') and result['errors']:
         return result['errors'][0]
-    message = 'OSM import %s: %s completed, %s errors.' % (
-        result['outcome'], result['committed'], len(result['errors']))
+    if result['outcome'] == 'success' and result.get('empty_extent'):
+        source = 'the regional extracts' if result.get('regional') else 'this file'
+        return f'No OSM features in {source} intersect the selected area.'
+    if result['outcome'] == 'success':
+        return 'OSM import completed successfully.'
+    message = 'OSM import %s.' % result['outcome']
     if result['errors']:
         message += '\n' + result['errors'][0]
     return message
+
+
+def offer_extracts(error):
+    if isinstance(error, TimeoutError):
+        return True
+    if error.code == 400 and isinstance(error, HTTPError):
+        message = error.read(65536).lower()
+        return any(text in message for text in (b'too many nodes', b'area is too large', b'maximum bbox'))
+    return error.code in (408, 413, 429, 500, 502, 503, 504, 'timeout', 'response_too_large')
+
+
+def database_error_message(error, offer_retry):
+    code = 'timeout' if isinstance(error, TimeoutError) else error.code
+    if code in ('timeout', 408, 504):
+        return 'The database server request timed out.'
+    if code == 400 and offer_retry:
+        return 'The selected area exceeds the database server request limit.'
+    messages = {
+        400: 'The database server rejected the request (HTTP 400).',
+        401: 'The database server requires authentication (HTTP 401).',
+        403: 'The database server denied access (HTTP 403).',
+        404: 'The database server could not find the requested endpoint (HTTP 404).',
+        413: 'The request exceeds the database server size limit (HTTP 413).',
+        429: 'The database server is receiving too many requests (HTTP 429).',
+        500: 'The database server encountered an internal error (HTTP 500).',
+        502: 'The gateway received an invalid response from the database server (HTTP 502).',
+        503: 'The database server is temporarily unavailable (HTTP 503).',
+        'connection_error': 'Blosm could not connect to the database server.',
+        'tls_error': 'Blosm could not verify the database server certificate.',
+        'response_too_large': 'The database response exceeds the Blosm download limit.',
+    }
+    if code in messages:
+        return messages[code]
+    if isinstance(error, HTTPError):
+        return f'The database server returned HTTP {code}.'
+    return f'The database download failed. {error}'
 
 
 def _linked(root, collection):
@@ -49,6 +90,27 @@ class OsmJob(Job):
         self.session = session
         super().__init__(session.steps(), LazyTransport(lambda: DownloadTransport(
             max_requests=app.downloadWorkers if app.concurrentDownloads else 1)), session.validate)
+
+    def poll(self):
+        try:
+            super().poll()
+        except TimeoutError as exc:
+            if self.awaited is None or len(self.pending) != 1 or self.session.settings['osmSource'] != 'server':
+                raise
+            # A stalled helper cannot serve the retry. Deliver its error to the
+            # awaited database request just like an HTTP failure.
+            self.transport.close()
+            self.replies.append((self.awaited, None, exc))
+
+    def step_from_timer(self):
+        was_ready = bool(self.session.extract_paths)
+        self.step()
+        if self.session.extract_paths and not was_ready and not self.session.requested:
+            return  # Let Blender paint the blocking status before draining this job.
+        # The timer owns acquisition and the fallback dialog. Once the files
+        # are local, honor the same progressive setting as a local PBF import.
+        while self.session.extract_paths and not self.session.requested and not self.done and not self.waiting:
+            self.step()
 
     def step(self, *args, **kwargs):
         session = self.session
@@ -107,7 +169,12 @@ class OsmImport:
             name: getattr(entry.preferences, name, default) for name, default in defaults.items()}))}
                             if entry else {})
         self.random_state = random.getstate()
+        self.empty_extent = False
         self.phase = 'Preparing import'
+        self.transfer = None
+        self.extract_paths = ()
+        self.parse_status = None
+        self.render_total = 0
         self.revision = self.committed_units = self.work_done = 0
         self.errors, self.warnings = [], []
         self.rendered_nodes = set()
@@ -132,10 +199,34 @@ class OsmImport:
 
     @property
     def status(self):
-        message = '%s: %s completed, %s errors' % (self.phase, self.committed_units, len(self.errors))
+        message = self._progress_status()
         if self.preview_count:
-            message += ' (%s preview meshes)' % self.preview_count
+            message += f" ({self.preview_count} preview meshes)"
         return message
+
+    def _progress_status(self):
+        if self.parse_status:
+            return self.parse_status
+        if self.render_total and self.phase == 'Importing OSM features':
+            done = self.work_done - self.render_start
+            return f'{self.render_label}: {100 * done // self.render_total}%'
+        if self.transfer:
+            path, size = self.transfer
+            received = path.stat().st_size / 1e6
+            amount = f'{received:.1f} MB' if size is None else f'{received:.1f} / {size / 1e6:.1f} MB'
+            return f'{self.phase}: {amount}'
+        return self.phase if self.phase.endswith((".", "?", "!")) else self.phase + "..."
+
+    def parse_file(self, osm, path, **options):
+        def progress(stage, done=0, total=0):
+            self.parse_status = f'{stage}: {min(100, 100 * done // total)}%' if total else stage + '...'
+            if total and stage in ('Reading PBF header', 'Reading nodes', 'Reading ways', 'Reading relations'):
+                paths = options.get('extract_paths')
+                self.parse_status += ' of files' if paths and len(paths) > 1 else ' of file'
+        try:
+            yield from osm.parse_steps(path, progress=progress, **options)
+        finally:
+            self.parse_status = None
 
     def preview_changed(self, count):
         """Record visible provisional output without accepting an import unit."""
@@ -161,8 +252,6 @@ class OsmImport:
                     break
 
     def _terrain_key(self):
-        from ..util.geometry_nodes import iterGnInputs
-
         def rna_values(item):
             values = []
             for prop in item.bl_rna.properties:
@@ -180,15 +269,7 @@ class OsmImport:
         obj.data.vertices.foreach_get('co', coordinates)
         modifiers = []
         for modifier in obj.modifiers:
-            inputs = ()
-            if modifier.type == 'NODES' and modifier.node_group is not None:
-                if bpy.app.version >= (5, 2, 0):
-                    # Blender 5.2 stores input values/modes as RNA properties;
-                    # NodesModifier.items() no longer supports ID properties.
-                    inputs = tuple((socket.identifier, rna_values(getattr(modifier.properties.inputs, socket.identifier)))
-                                   for socket in iterGnInputs(modifier))
-                else:
-                    inputs = tuple((key, str(value)) for key, value in modifier.items())
+            inputs = getGnModifierState(modifier) if modifier.type == 'NODES' else ()
             modifiers.append((modifier.type, rna_values(modifier), inputs))
         return (obj.data.as_pointer(), tuple(v for row in obj.matrix_world for v in row),
                 hashlib.sha256(coordinates.tobytes()).digest(), len(obj.data.polygons), tuple(modifiers))
@@ -224,6 +305,11 @@ class OsmImport:
         with self.ownership.capture() as allocations:
             result = callback()
         return result, allocations
+
+    def begin_render_progress(self, label, total):
+        self.render_label = label
+        self.render_start = self.work_done
+        self.render_total = total
 
     def unit(self, callback):
         self.validate()
@@ -322,11 +408,22 @@ class OsmImport:
             setup_path = os.path.realpath(bpy.path.abspath(setup_path))
             if not os.path.isfile(setup_path):
                 raise RuntimeError('The setup script does not exist: '+setup_path)
-        if self.settings['osmSource'] != 'server':
+        if self.settings['osmSource'] == 'file':
             path = os.path.realpath(bpy.path.abspath(self.settings['osmFilepath']))
             with open(path, 'rb'):
                 pass
         return setup_path
+
+    def confirm(self, title, detail, action):
+        if bpy.app.background or self.settings['commandLineMode']:
+            raise RuntimeError(title + ' ' + detail + ' Confirmation requires an interactive Blender window.')
+        self.phase = title
+        self.confirmed = False
+        response = bpy.ops.blosm.confirm_extracts('INVOKE_DEFAULT', title=title, detail=detail, action=action)
+        if 'RUNNING_MODAL' not in response:
+            raise RuntimeError('Could not open regional extract confirmation.')
+        while not self.confirmed:
+            yield YieldToUI()
 
     def steps(self):
         # The operator runs this first turn before activating the progress UI.
@@ -359,8 +456,31 @@ class OsmImport:
                     break
                 counter += 1
             app.osmFilepath = str(path)
-            yield from self._download(Request(app.osmServer + app.osmUrlPath % (
-                app.minLon, app.minLat, app.maxLon, app.maxLat)), path)
+            try:
+                yield from self._download(Request(app.osmServer + app.osmUrlPath % (
+                    app.minLon, app.minLat, app.maxLon, app.maxLat)), path)
+            except (HTTPError, DownloadError, TimeoutError) as exc:
+                offer_retry = offer_extracts(exc)
+                message = database_error_message(exc, offer_retry)
+                if not offer_retry:
+                    raise RuntimeError(message) from exc
+                if bpy.app.background or self.settings['commandLineMode']:
+                    raise RuntimeError(f'{message} Select Regional extracts and retry the import.') from exc
+                yield from self.confirm(message,
+                    'Retry the import using regional extracts?\n'
+                    'This takes longer, even when the files are cached.\n'
+                    'Blosm may need to download up to 1 GB from geofabrik.de.',
+                    'Retry with Regional extracts')
+                self.scene.blosm.osmSource = self.settings['osmSource'] = app.osmSource = 'extracts'
+        if app.osmSource == 'extracts':
+            from .geofabrik import acquire
+            self.extract_paths = yield from acquire(
+                self, Path(app.dataDir) / app.osmDir / 'geofabrik',
+                (app.minLon, app.minLat, app.maxLon, app.maxLat))
+            app.osmFilepath = str(self.extract_paths[0])
+            if not self.requested:
+                self.blocking_status = 'Importing OSM from regional extracts...'
+                yield YieldToUI()
         self.osm = osm = Osm(app)
         if setup_path:
             from ..util.setup_script import load_setup_script
@@ -374,15 +494,28 @@ class OsmImport:
             from ..setup.base import setup
         self.call(lambda: setup(app, osm))
         self.call(lambda: app.createLayers(osm))
+        bounds = None
+        if self.extract_paths or (app.osmSource == 'file' and app.coordinatesAsFilter):
+            bounds = (app.minLon, app.minLat, app.maxLon, app.maxLat)
         self.set_origin = not (None not in self.origin_signature and app.relativeToInitialImport)
         if not self.set_origin:
             osm.setProjection(*self.origin_signature)
-        elif app.osmSource == 'server':
+        elif app.osmSource != 'file':
             osm.setProjection((app.minLat+app.maxLat)/2., (app.minLon+app.maxLon)/2.)
         flat = app.mode is app.realistic and app.forests
-        extent = flat and app.osmSource == 'file'
+        extent = flat and app.osmSource == 'file' and bounds is None
         self.phase = 'Parsing OSM'
-        yield from osm.parse_steps(app.osmFilepath, forceExtentCalculation=extent)
+        if (not self.requested and not self.settings['commandLineMode'] and not bpy.app.background
+                and (self.extract_paths or app.osmSource == 'file')):
+            source = 'regional extracts' if self.extract_paths else 'local file'
+            driver.show_blocking_status(f'Importing OSM from {source}...')
+        yield from self.parse_file(osm, app.osmFilepath, forceExtentCalculation=extent, bounds=bounds,
+                                   extract_paths=self.extract_paths)
+        # Intersecting ways and polygons retain their nodes even when every
+        # vertex lies outside the extent. Layer visibility is independent.
+        if bounds is not None and not osm.nodes:
+            self.empty_extent = True
+            return
         if app.loadMissingMembers and app.incompleteRelations:
             self.phase = 'Resolving missing relation members'
             extra = app.osmFileExtraName % app.osmFilepath[:-4]
@@ -403,8 +536,8 @@ class OsmImport:
                                 yield from self._download(Request(app.osmServer + app.osmUrlPath2,
                                     method='POST', body=query, retry_safe=True), part)
                                 app.loadMissingMembers = False
-                                yield from osm.parse_steps(part)
-                                for record in Osm._elements(part):
+                                yield from self.parse_file(osm, part)
+                                for record in xml.elements(part):
                                     if record is not None:
                                         merged.write(ElementTree.tostring(record))
                                     else:
@@ -424,7 +557,7 @@ class OsmImport:
                         os.unlink(cache)
             else:
                 app.loadMissingMembers = False
-                yield from osm.parse_steps(extra)
+                yield from self.parse_file(osm, extra)
             # Repair uses the same callbacks/order as the synchronous importer.
             for relation, identity, members, tags, condition in app.incompleteRelations:
                 relation.process(members, tags, osm)
@@ -479,6 +612,7 @@ class OsmImport:
         yield YieldToUI()
         for manager in app.managers:
             yield from self._hook(manager, 'render')
+            self.render_total = 0
         self.phase = 'Finalizing OSM import'
         self.call(lambda: Renderer.end(app))
         for manager in app.managers:
@@ -544,7 +678,8 @@ class OsmImport:
         outcome = ('cancelled' if self.job.cancelled else
                    'partial' if self.errors and self.committed_units else
                    'failed' if self.errors else 'success')
-        last_result = dict(outcome=outcome, committed=self.committed_units, errors=list(self.errors),
+        last_result = dict(outcome=outcome, empty_extent=self.empty_extent, regional=self.settings['osmSource'] == 'extracts',
+                           committed=self.committed_units, errors=list(self.errors),
                            preliminary_failure=outcome == 'failed' and not self.preflight_complete,
                            warnings=list(self.warnings), first_result_seconds=self.first_result,
                            first_preview_seconds=self.first_preview, preview_batches=self.preview_batches,
@@ -558,7 +693,7 @@ class OsmImport:
         return last_result
 
 
-def import_osm(operator, context):
+def import_osm(operator, context, *, defer_redraw=False):
     requested = context.scene.blosm.progressiveImport and not context.scene.blosm.commandLineMode
     if requested and (bpy.app.background or context.window is None):
         operator.report({'ERROR'}, 'Progressive import requires an interactive Blender window. Disable Progressive import for background jobs.')
@@ -569,8 +704,28 @@ def import_osm(operator, context):
     if not requested and context.mode != 'OBJECT':
         operator.setObjectMode(context)
     session = OsmImport(context)
-    if requested:
-        session.job.step(max_steps=1)
+    session.job.step(max_steps=1)
+    if session.job.done:
+        result = session.finish(silent=True)
+        operator.report({'ERROR'}, result['message'])
+        return {'CANCELLED'}
+    if defer_redraw:
+        return operator.wait_for_osm_redraw(context, session)
+    return run_osm_session(operator, context, session)
+
+
+def run_osm_session(operator, context, session):
+    requested = session.progressive
+    interactive_network = (context.scene.blosm.osmSource != 'file' and not bpy.app.background
+                           and context.window is not None and not context.scene.blosm.commandLineMode)
+    use_timer = requested or interactive_network
+    if interactive_network and not requested and session.settings['osmSource'] == 'extracts':
+        # Resolve coverage once in the normal import session. Stop before the
+        # first network request so downloads and confirmation stay interactive.
+        while not (session.extract_paths or session.job.waiting or session.job.done):
+            session.job.step(max_steps=1)
+        use_timer = session.job.waiting
+    if use_timer:
         if session.job.done:
             result = session.finish(silent=True)
             operator.report({'ERROR'}, result['message'])

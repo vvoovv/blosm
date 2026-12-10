@@ -46,7 +46,7 @@ from .op_overlay import (
     overlayOp
     )
 
-    
+
 class CascadedUnion():
     """
      * Provides an efficient method of unioning a collection of Geometries
@@ -363,26 +363,26 @@ class CascadedPolygonUnion(CascadedUnion):
          * @return the union of the inputs
         """
         disjointPolys = []
-        
+
         check_valid(g0, "unionUsingEnvelopeIntersection g0")
         check_valid(g1, "unionUsingEnvelopeIntersection g1")
-        
+
         g0Int = self.extractByEnvelope(env, g0, disjointPolys)
         g1Int = self.extractByEnvelope(env, g1, disjointPolys)
-        
+
         check_valid(g0Int, "unionUsingEnvelopeIntersection g0Int")
         check_valid(g1Int, "unionUsingEnvelopeIntersection g1Int")
-        
+
         u = self.unionActual(g0Int, g1Int)
 
         check_valid(u, "unionUsingEnvelopeIntersection unionActual return")
-        
+
         if len(disjointPolys) == 0:
             return u
-        
+
         for i, poly in enumerate(disjointPolys):
             check_valid(poly, "disjoint poly {}".format(i))
-        
+
         polysOn = []
         polysOff = []
         self._extractGeomListByEnvelope(u.envelope, disjointPolys, polysOn, polysOff)
@@ -393,9 +393,9 @@ class CascadedPolygonUnion(CascadedUnion):
         else:
             ret = GeometryCombiner.combine(disjointPolys)
             ret = self.unionActual(ret, u)
-        
+
         check_valid(ret, "unionUsingEnvelopeIntersection returned geom")
-        
+
         return ret
 
     def _extractGeomListByEnvelope(self, env, geomList: list, intersectingPolys: list, disjointPolys: list) -> None:

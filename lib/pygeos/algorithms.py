@@ -223,7 +223,7 @@ class MonotoneChainBuilder():
             len(mcList),
             coords,
             "\n".join([str(mc) for mc in mcList]))
-            
+
         return mcList
 
     @staticmethod
@@ -260,7 +260,7 @@ class MonotoneChainBuilder():
         """
         safeStart = start
         npts = len(coords)
-        
+
         # skip any zero-length segments at the start of the sequence
         # (since they cannot be used to establish a quadrant)
         while (safeStart < npts - 1 and coords[safeStart] == coords[safeStart + 1]):
@@ -984,7 +984,7 @@ class PointLocator():
 
     def _computeLocation(self, coord, geom):
         type_id = geom.type_id
-        
+
         if type_id == GeomTypeId.GEOS_POINT:
             loc = self._locateInPoint(coord, geom)
             self._updateLocationInfo(loc)
@@ -1023,7 +1023,7 @@ class HCoordinate():
         px = p1.y - p2.y
         py = p2.x - p1.x
         pw = p1.x * p2.y - p2.x * p1.y
-        
+
         qx = q1.y - q2.y
         qy = q2.x - q1.x
         qw = q1.x * q2.y - q2.x * q1.y
@@ -1316,12 +1316,12 @@ class RayCrossingCounter():
         # For horizontal segments, check if the point is on the segment.
         # Otherwise, horizontal segments are not counted.
         if p1.y == point.y and p2.y == point.y:
-        
+
             if p1.x > p2.x:
                 minx, maxx = p2.x, p1.x
             else:
                 minx, maxx = p1.x, p2.x
-            
+
             if maxx >= point.x >= minx:
                 self._isPointOnSegment = True
 
@@ -1402,7 +1402,7 @@ class CGAlgorithms():
     def isOnLine(p, coords):
         if len(coords) == 0:
             return False
-            
+
         p0 = coords[0]
         for i in range(1, len(coords)):
             p1 = coords[i]
@@ -2153,7 +2153,7 @@ class LineIntersector():
                 else:
                     return LineIntersector.NO_INTERSECTION
                 """
-                
+
             # logger.debug("Point intersection")
             # cross seg 1
             py = p1.x - p2.x
@@ -2165,7 +2165,7 @@ class LineIntersector():
 
                 # check for distance between end points and intersection
                 pt = p1 + Coordinate(vx, vy) * u
-                
+
                 if u < 0.5:
                     # near segment 1 start point
                     # distance p1 intersection
@@ -2416,7 +2416,7 @@ class LineIntersector():
             elif qp2 == 0:
                 self.intersectionPts[0] = p2
                 logger.debug("POINT_INTERSECTION p2:%s", p2)
-                        
+
         else:
             self._isProper = True
             self.intersectionPts[0] = Coordinate(0, 0)

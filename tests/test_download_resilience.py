@@ -23,6 +23,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def do_HEAD(self):
+        if self.path == '/latest':
+            self.send_response(302)
+            self.send_header('Location', '/dated')
+        else:
+            self.send_response(200)
+            self.send_header('Content-Length', '1234567890')
+        self.end_headers()
+
     def do_GET(self):
         path = self.path.split('?', 1)[0]
         with self.server.guard:
@@ -160,6 +169,12 @@ class ResilienceChecks(unittest.TestCase):
             time.sleep(.002)
         self.assertEqual(len(replies), count)
         return replies
+
+    def test_head_redirect_preserves_method_and_skips_body(self):
+        transport = self.transport()
+        identity = transport.submit(Request(self.url + '/latest', method='HEAD'))
+        self.assertEqual(self.replies(transport), [(identity, b'1234567890', None)])
+        self.assertEqual(self.servers[0][0].requests['/dated'], 0)
 
     def test_deadlines_isolate_hung_headers_and_slow_streams(self):
         for path in ('/hang_headers', '/trickle_headers', '/trickle_body'):

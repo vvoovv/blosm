@@ -361,7 +361,7 @@ class AbstractSTRtree():
                 last = self._createNode(newLevel)
                 parentBoundables.append(last)
             last.addChild(child)
-            
+
         return parentBoundables
 
     def _lastNode(self, nodeList: list):
@@ -376,14 +376,14 @@ class AbstractSTRtree():
             self.build()
         if self._intersectOp.intersects(self.root.bounds, searchBounds):
             self._query(searchBounds, self.root, foundItems)
-            
+
     def visit(self, searchBounds, visitor):
         # Also builds the tree, if necessary.
         if not self._built:
             self.build()
         if self._intersectOp.intersects(self.root.bounds, searchBounds):
             self._visit(searchBounds, self.root, visitor)
-    
+
     def build(self):
         """
          * Creates parent nodes, grandparent nodes, and so forth up to the root
@@ -605,19 +605,19 @@ class STRtree(AbstractSTRtree, SpatialIndex):
         nchilds = len(childs)
         sliceCapacity = int(ceil(nchilds / sliceCount))
         slices = []
-        
+
         start = 0
         end = sliceCapacity
-        
+
         for j in range(sliceCount):
-            
+
             if end > nchilds:
                 end = nchilds
-            
+
             slices.append(childs[start:end])
             start += sliceCapacity
             end += sliceCapacity
-            
+
         return slices
 
     def _createNode(self, level: int):
@@ -625,7 +625,7 @@ class STRtree(AbstractSTRtree, SpatialIndex):
         self.nodes.append(an)
         return an
 
-    @staticmethod    
+    @staticmethod
     def avg(a: float, b: float) -> float:
         return (a + b) / 2.0
 

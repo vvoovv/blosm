@@ -11,11 +11,11 @@
 #   From Fernández, J., Tóth, B., Cánovas, L. et al.
 #   A practical algorithm for decomposing polygonal domains into convex
 #   polygons by diagonals. TOP 16, 367–387 (2008).
-#   
+#
 # Dependencies: PyGEOS
 #
 # Example:
-# 
+#
 #       ring = [(0,0),(10,0),(12,2),(10,5),(5,4),(0,5),(1,0.5)]
 #       hole = [(9,1.5),(9.5,3.5),(6.5,3.0),(9,1.5)]
 
@@ -38,7 +38,7 @@ from .algorithms import CGAlgorithms, LineIntersector
 def _iterPoly(N):
     """
         N: The length of a polygon, where its vertices are expected to be in counter-clockwise order.
-        return: Iterator delivers previous, this and next index in forward (counter-clockwise) 
+        return: Iterator delivers previous, this and next index in forward (counter-clockwise)
                 order, where this is initially the index of the first element.
     """
     for indx in range(N):
@@ -50,7 +50,7 @@ def _iterPoly(N):
 def iterForwardFrom(startIndx,N):
     """
         Iterates in forward (counter-clockwise) order along the indices of the outer contour
-        of the polygon with N vertices. 
+        of the polygon with N vertices.
         startIndx: Index to start with.
         N: length of the polygon
         return: Iterator delivers previous, this and next index in forward
@@ -65,7 +65,7 @@ def iterForwardFrom(startIndx,N):
 def iterBackwardFrom(startIndx,N):
     """
         Iterates in backward (clockwise) order along the indices of the outer contour
-        of the polygon with N vertices. 
+        of the polygon with N vertices.
         startIndx: Index to start with.
         N: length of the polygon
         return: Iterator delivers previous, this and next index in backward
@@ -80,7 +80,7 @@ def iterBackwardFrom(startIndx,N):
 
 def getNotchIndxs(poly):
     """
-        poly: The outer contour of the polygon as a list of PyGEOS vertices (class Coordinate). 
+        poly: The outer contour of the polygon as a list of PyGEOS vertices (class Coordinate).
               The vertices must be in counter-clockwise order.
         return: A list of all indices of vertices in poly, that are notches in the given polygon.
     """
@@ -90,7 +90,7 @@ def getNotchIndxs(poly):
 
 def getNotches(poly):
     """
-        poly: The outer contour of the polygon as a list of PyGEOS vertices (class Coordinate). 
+        poly: The outer contour of the polygon as a list of PyGEOS vertices (class Coordinate).
               The vertices must be in counter-clockwise order.
         return: A list of all vertices in poly, that are notches in the given polygon.
     """
@@ -100,7 +100,7 @@ def getNotches(poly):
 def nextIndex(startIndx,N):
     """
         Next index in forward (counter-clockwise) order along the indices of the outer contour
-        of the polygon with N vertices. 
+        of the polygon with N vertices.
         startIndx: Index to start with.
         N: length of the polygon
         return: Next index in forward (counter-clockwise) order after startIndx.
@@ -110,7 +110,7 @@ def nextIndex(startIndx,N):
 def prevIndex(startIndx,N):
     """
         Previous index in backward (clockwise) order along the indices of the outer contour
-        of the polygon with N vertices. 
+        of the polygon with N vertices.
         startIndx: Index to start with.
         N: length of the polygon
         return: Previous index in backward (clockwise) order before startIndx.
@@ -120,11 +120,11 @@ def prevIndex(startIndx,N):
 def subtractPolygons(iPoly1,iPoly2):
     """
         Subtracts iPoly2 from iPoly1. The iPoly2 indices must be a
-        subset of the iPoly1 indices. 
+        subset of the iPoly1 indices.
 
         iPoly1: The outer contour of a polygon1 as a list of indices.
                 The vertices must be in counter-clockwise order.
-        iPoly2: The outer contour of a polygon2 as a list of indices.  
+        iPoly2: The outer contour of a polygon2 as a list of indices.
                 The vertices must be in counter-clockwise order.
         return: Remaining polygon after removing iPoly2 from iPoly1.
     """
@@ -133,7 +133,7 @@ def subtractPolygons(iPoly1,iPoly2):
     if sIndx < eIndx:
         return iPoly1[0:sIndx+1] + iPoly1[eIndx:]
     else:
-        return iPoly1[eIndx:sIndx+1] 
+        return iPoly1[eIndx:sIndx+1]
 
 def MP1ccw(poly, iniIndx):
     """
@@ -142,7 +142,7 @@ def MP1ccw(poly, iniIndx):
             Algorithms for the decomposition of a polygon into convex polygons,
             European Journal of Operational Research, 121, (2), (2000), 330-342
 
-        poly: The outer contour of the polygon as a list of PyGEOS vertices (class Coordinate). 
+        poly: The outer contour of the polygon as a list of PyGEOS vertices (class Coordinate).
               The vertices must be in counter-clockwise order.
         iniIndx: Index of initial vertex
         return: A decomposed polygon as a list of indices of poly and a boolean,
@@ -200,7 +200,7 @@ def MP1cw(poly, iniIndx):
             Algorithms for the decomposition of a polygon into convex polygons,
             European Journal of Operational Research, 121, (2), (2000), 330-342
 
-        poly: The outer contour of the polygon as a list of PyGEOS vertices (class Coordinate). 
+        poly: The outer contour of the polygon as a list of PyGEOS vertices (class Coordinate).
               The vertices must be in counter-clockwise order.
         iniVerts: List of initial vertices
         return: A decomposed polygon as a list of indices of poly and a boolean,
@@ -256,7 +256,7 @@ def MP5(poly):
             A practical algorithm for decomposing polygonal domains into convex
             polygons by diagonals. TOP 16, 367–387 (2008).
 
-        poly: The outer contour of the polygon as a list of PyGEOS vertices (class Coordinate). 
+        poly: The outer contour of the polygon as a list of PyGEOS vertices (class Coordinate).
               The vertices must be in counter-clockwise order.
         return: A decomposed polygon as a list of indices of poly and a boolean,
                 which is True, when the end is reached.
@@ -292,7 +292,7 @@ def MP5(poly):
             notches  = nextNotchIndxs
             if ccwL[0] in notches or ccwL[-1] in notches:
                 return ccwL, False
- 
+
     prevNotchIndxs = [indx for indx,notches in enumerate(zip([isNotch[-1]]+isNotch[:-1], isNotch)) \
                             if not notches[0] and notches[1] ]
     prevNotchIndxs.reverse()
@@ -319,7 +319,7 @@ def getSegmentHoleIntersectionEdges(segment, hole):
      segment: tuple Vi-Vf of the segment's end points
      hole: PyGEOS object of a hole (class Polygon)
      return A list of dictionaries of all intersected edges. The keys of
-     the dictionary are: 
+     the dictionary are:
         'p': The intersection point.
         'e': The edge as a tuple of its end points.
         'h': PyGEOS object of the hole.
@@ -360,7 +360,7 @@ def drawTrueDiagonal(prevDiagonal, holesInC):
             break
 
         # Find the intersection point pC closest to Vi and its edge e
-        pC_e = min( [edge for edge in edges], 
+        pC_e = min( [edge for edge in edges],
             key=lambda e: CGAlgorithms.distancePointPoint(Vi,e['p']))
 
         # Find closest end-point Es of the edge e
@@ -382,7 +382,7 @@ def absHol(poly,holes):
             A practical algorithm for decomposing polygonal domains into convex
             polygons by diagonals. TOP 16, 367–387 (2008).
 
-        poly: The outer contour of the polygon as a list of PyGEOS vertices (class Coordinate). 
+        poly: The outer contour of the polygon as a list of PyGEOS vertices (class Coordinate).
               The vertices must be in counter-clockwise order.
         return: A list of decomposed polygons. Every polygon in this list is itself a
                 list of PyGEOS vertices (class Coordinate).
@@ -405,7 +405,7 @@ def absHol(poly,holes):
         holesInC = []
         for hole in holes:
             # Check if diagonal is cut by a hole .. ('T********' is DE-9IM code for 'intersects')
-            if not diagonalIsCutByAHole and diagonal.relate(hole,'T********'): 
+            if not diagonalIsCutByAHole and diagonal.relate(hole,'T********'):
                 diagonalIsCutByAHole = True
             # .. or there is a hole inside C
             if not Cgeos.disjoint(hole):
@@ -442,7 +442,7 @@ def absHol(poly,holes):
 
 def polygonDecompositionWithHoles(P):
     """
-        P: A PyGEOS polygon (class Polygon) with optional interior geometries as holes. 
+        P: A PyGEOS polygon (class Polygon) with optional interior geometries as holes.
         return: A list of decomposed polygons. Every polygon in this list is itself a
         list of PyGEOS vertices (class Coordinate)
     """
@@ -466,7 +466,7 @@ def polygonDecompositionWithHoles(P):
 
 def polygonDecomposition(P):
     """
-        P: A PyGEOS polygon (class Polygon) without interior geometries as holes. 
+        P: A PyGEOS polygon (class Polygon) without interior geometries as holes.
         return: A list of decomposed polygons. Every polygon in this list is itself a
         list of PyGEOS vertices (class Coordinate)
     """

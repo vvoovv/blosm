@@ -34,13 +34,13 @@ from .shared import Coordinate, GeomTypeId
 
 
 def affine_transform(geom, matrix):
-    """Returns a transformed geometry using an affine transformation matrix.
+    r"""Returns a transformed geometry using an affine transformation matrix.
     The coefficient matrix is provided as a list or tuple with 6 or 12 items
     for 2D or 3D transformations, respectively.
     For 2D affine transformations, the 6 parameter matrix is.
         [a, b, d, e, xoff, yoff]
     which represents the augmented matrix.
-                            / a  b xoff \ 
+                            / a  b xoff \
         [x' y' 1] = [x y 1] | d  e yoff |
                             \ 0  0   1  /
     or the equations for the transformed coordinates.
@@ -49,7 +49,7 @@ def affine_transform(geom, matrix):
     For 3D affine transformations, the 12 parameter matrix is.
         [a, b, c, d, e, f, g, h, i, xoff, yoff, zoff]
     which represents the augmented matrix.
-                                 / a  b  c xoff \ 
+                                 / a  b  c xoff \
         [x' y' z' 1] = [x y z 1] | d  e  f yoff |
                                  | g  h  i zoff |
                                  \ 0  0  0   1  /
@@ -96,13 +96,13 @@ def affine_transform(geom, matrix):
     # Process coordinates from each supported geometry type
     if geom.type_id == GeomTypeId.GEOS_POINT:
         return geom._factory.createPoint(list(affine_pts(geom.coords)))
-    
+
     elif geom.type_id == GeomTypeId.GEOS_LINESTRING:
         return geom._factory.createLineString(list(affine_pts(geom.coords)))
-    
+
     elif geom.type_id == GeomTypeId.GEOS_LINEARRING:
         return geom._factory.createLinearRing(list(affine_pts(geom.coords)))
-        
+
     elif geom.type_id == GeomTypeId.GEOS_POLYGON:
         ring = geom.exterior
         shell = geom._factory.createLinearRing(list(affine_pts(ring.coords)))
@@ -110,7 +110,7 @@ def affine_transform(geom, matrix):
         for pos, ring in enumerate(holes):
             holes[pos] = geom._factory.createLinearRing(list(affine_pts(ring.coords)))
         return geom._factory.createPolygon(shell, holes)
-    
+
     elif geom.type_id in [
             GeomTypeId.GEOS_MULTIPOINT,
             GeomTypeId.GEOS_MULTILINESTRING,

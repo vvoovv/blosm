@@ -135,7 +135,7 @@ class EdgeEndBuilder():
         # if the next intersection is in the same segment as the current, use it as the endpoint
         if eiNext is not None and eiNext.segmentIndex == eiCurr.segmentIndex:
             pNext = eiNext.coord
-        
+
         ee = EdgeEnd(edge, eiCurr.coord, pNext, edge.label)
         edgeEnds.append(ee)
 
@@ -218,7 +218,7 @@ class EdgeEndBundle(EdgeEnd):
             self._computeLabelOn(i, bnr)
             if isArea:
                 self._computeLabelSides(i)
-                
+
         logger.debug("EdgeEndBundle.computeLabel() after:  %s", self.label)
 
     def updateIM(self, im):

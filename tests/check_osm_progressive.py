@@ -80,9 +80,12 @@ class OsmProgressiveChecks(unittest.TestCase):
             bpy.context.view_layer.objects.active = selected
             session = self.session()
             counts = []
+            visible_progress = set()
             while not session.job.done:
                 session.job.step()
                 counts.append(len(meshes()))
+                if session.status.startswith('Creating'):
+                    visible_progress.add((counts[-1], session.status.split()[-1]))
                 self.assertEqual(bpy.context.view_layer.objects.active, selected)
                 self.assertTrue(selected.select_get())
             session.finish(silent=True)
@@ -90,6 +93,7 @@ class OsmProgressiveChecks(unittest.TestCase):
             self.assertEqual(session.committed_units, 3)
             self.assertIn(1, counts)
             self.assertIn(2, counts)
+            self.assertTrue({(1, '33%'), (2, '66%'), (3, '100%')} <= visible_progress, visible_progress)
             self.assertTrue(settings.singleObject, 'Saved blocking preference changed')
             assert_geometry(self, baseline, geometry(meshes()))
             self.assertIn('lat', bpy.context.scene)
@@ -208,11 +212,11 @@ class OsmProgressiveChecks(unittest.TestCase):
                     self.assertIn(original, result['message'])
                     if failure == 'corrupt_osm':
                         self.assertFalse(result['preliminary_failure'])
-                        self.assertIn('OSM import failed: 0 completed, 1 errors.', result['message'])
+                        self.assertIn('OSM import failed.', result['message'])
                     else:
                         self.assertTrue(result['preliminary_failure'])
                         self.assertEqual(result['message'], original)
-                        self.assertNotIn('OSM import failed:', result['message'])
+                        self.assertNotIn('OSM import failed.', result['message'])
                     self.assertIsNone(session.finish())
                 finally:
                     prefs.dataDir = saved_directory
@@ -322,6 +326,68 @@ class OsmProgressiveChecks(unittest.TestCase):
                 self.assertEqual('singleObject' in layout.props, not progressive)
                 if mode == '2D':
                     self.assertIn('gnBlendFile2d', layout.props)
+
+    def gn_terrain(self, settings):
+        mesh = bpy.data.meshes.new('GN terrain regression')
+        mesh.from_pydata([(-10000, -10000, 5), (10000, -10000, 5),
+                          (10000, 10000, 5), (-10000, 10000, 5)], [], [(0, 1, 2, 3)])
+        terrain = bpy.data.objects.new('GN terrain regression', mesh)
+        bpy.context.scene.collection.objects.link(terrain)
+        group = bpy.data.node_groups.new('Terrain Base regression', 'GeometryNodeTree')
+        group.interface.new_socket(name='Geometry', in_out='INPUT', socket_type='NodeSocketGeometry')
+        group.interface.new_socket(name='Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+        height = group.interface.new_socket(name='Height', in_out='INPUT', socket_type='NodeSocketFloat')
+        inputs = group.nodes.new('NodeGroupInput')
+        output = group.nodes.new('NodeGroupOutput')
+        xyz = group.nodes.new('ShaderNodeCombineXYZ')
+        offset = group.nodes.new('GeometryNodeSetPosition')
+        group.links.new(inputs.outputs['Geometry'], offset.inputs['Geometry'])
+        group.links.new(inputs.outputs['Height'], xyz.inputs['Z'])
+        group.links.new(xyz.outputs['Vector'], offset.inputs['Offset'])
+        group.links.new(offset.outputs['Geometry'], output.inputs['Geometry'])
+        modifier = terrain.modifiers.new('Terrain Base', 'NODES')
+        modifier.node_group = group
+        settings.terrainObject = terrain.name
+        return terrain, modifier, height.identifier
+
+    def test_geometry_nodes_terrain_import_in_blocking_and_progressive_modes(self):
+        gn = importlib.import_module(PACKAGE + '.util.geometry_nodes')
+        for progressive in (False, True):
+            for single in (False, True):
+                with self.subTest(progressive=progressive, single=single):
+                    settings = self.prepare()
+                    settings.progressiveImport, settings.singleObject = progressive, single
+                    terrain, modifier, identifier = self.gn_terrain(settings)
+                    original = [tuple(v.co) for v in terrain.data.vertices]
+                    state = gn.getGnModifierState(modifier)
+                    if progressive:
+                        self.drain(self.session())
+                    else:
+                        self.assertEqual(bpy.ops.blosm.import_data(), {'FINISHED'})
+                    self.assertEqual(runtime.last_result['outcome'], 'success')
+                    self.assertTrue([obj for obj in meshes() if obj != terrain])
+                    self.assertEqual([tuple(v.co) for v in terrain.data.vertices], original)
+                    self.assertEqual(gn.getGnModifierState(modifier), state)
+                    self.assertEqual(gn.getGnInput(modifier, identifier), 0.0)
+
+    def test_geometry_nodes_terrain_input_edit_stops_import(self):
+        gn = importlib.import_module(PACKAGE + '.util.geometry_nodes')
+        settings = self.prepare()
+        settings.progressiveImport = True
+        terrain, modifier, identifier = self.gn_terrain(settings)
+        session = self.session()
+        while not session.committed_units and not session.job.done:
+            session.job.step()
+        self.assertIsNone(session.job.error, session.job.error)
+        self.assertGreater(session.committed_units, 0)
+        retained = {obj.as_pointer() for obj in meshes() if obj != terrain}
+        gn.setGnInput(modifier, identifier, 2.0)
+        session.terrain_dirty = True
+        session.job.step()
+        self.assertIn('terrain changed', str(session.job.error))
+        session.finish(silent=True)
+        self.assertEqual({obj.as_pointer() for obj in meshes() if obj != terrain}, retained)
+        self.assertEqual(gn.getGnInput(modifier, identifier), 2.0)
 
     def test_terrain_is_not_mutated_and_external_edit_stops_import(self):
         from mathutils import Matrix

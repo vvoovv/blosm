@@ -551,7 +551,7 @@ class Quadrant():
         """
          * Returns the quadrant of a directed line segment (specified as x and y
          * displacements, which cannot both be 0).
-         * 
+         *
          * @raise ValueError if the displacements are both 0
         """
         if p1.x == p0.x and p1.y == p0.y:
@@ -567,13 +567,13 @@ class Quadrant():
                 return Quadrant.NW
             else:
                 return Quadrant.SW
-                
+
     @staticmethod
     def quadrant(dx, dy) -> int:
         """
          * Returns the quadrant of a directed line segment (specified as x and y
          * displacements, which cannot both be 0).
-         * 
+         *
          * @raise ValueError if the displacements are both 0
         """
         if dx == 0.0 and dy == 0.0:
@@ -674,16 +674,16 @@ class Envelope():
             # Creates an Envelope for a region defined by
             # maximum and minimum values.
             self.init(x1, x2, y1, y2)
-    
+
     def initByEnvelope(self, env):
         self.minx = env.minx
         self.maxx = env.maxx
         self.miny = env.miny
         self.maxy = env.maxy
-    
+
     def initByPoints(self, p0, p1):
         self.init(p0.x, p1.x, p0.y, p1.y)
-    
+
     def init(self, x1, x2, y1, y2) -> None:
         if x1 < x2:
             self.minx = x1
@@ -962,14 +962,14 @@ class Envelope():
             self.maxx += x
             self.miny -= y
             self.maxy += y
-   
+
     def __str__(self) -> str:
         return "Env[x{}:{}, y{}:{}]".format(self.minx, self.maxx, self.miny, self.maxy)
 
     def __hash__(self):
         return hash((self.minx, self.miny, self.maxx, self.maxy))
-    
-    
+
+
 class IntersectionMatrix():
     """
     * Implementation of Dimensionally Extended Nine-Intersection Model
@@ -1490,11 +1490,11 @@ class Coordinate():
         if self.y > other.y:
             return 1
         return 0
-    
+
     @property
     def length(self):
         return sqrt(self.x ** 2 + self.y ** 2)
-        
+
     def distance(self, other):
         """ 2d distance """
         dx = self.x - other.x
@@ -1547,29 +1547,29 @@ class Coordinate():
     def __add__(self, other):
         return Coordinate(self.x + other.x, self.y + other.y, self.z + other.z)
 
-    """    
+    """
     def __iadd__(self, other):
         self.x += other.x
         self.y += other.y
         return self
-    """    
-    
+    """
+
     def __radd__(self, other):
         return self.__add__(other)
 
     def __sub__(self, other):
         return Coordinate(self.x - other.x, self.y - other.y, self.z - other.z)
-    
+
     """
     def __isub__(self, other):
         self.x -= other.x
         self.y -= other.y
         return self
     """
-    
+
     def __rsub__(self, other):
         return self.__sub__(other)
-    
+
     """
     # this enable [] access to make coords "shapely compatible"
     def __getitem__(self, index: int) -> float:
@@ -1582,7 +1582,7 @@ class Coordinate():
             raise ValueError("Coordinate has only 3 values")
         [self.x, self.y, self.z][index] = value
     """
-    
+
     def __len__(self) -> int:
         return 3
 
@@ -2175,7 +2175,7 @@ class CoordinateOperation(GeometryEditorOperation):
 class ShortCircuitedGeometryVisitor():
     def __init__(self):
         self.done = False
-        
+
     def applyTo(self, geom):
         for i in range(geom.numgeoms):
             element = geom.getGeometryN(i)
@@ -2192,7 +2192,7 @@ class ShortCircuitedGeometryVisitor():
                     self.done = True
             if self.done:
                 return
-            
+
 
 class GeometryEditor():
     """

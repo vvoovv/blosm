@@ -202,39 +202,39 @@ class DoubleBits():
     """
 
     EXPONENT_BIAS = 1023
-    
+
     def __init__(self, x):
         if ASSUME_IEEE_DOUBLE:
             self.x = DoubleBits.float2bits(x)
         else:
             self.x = x
-    
+
     @staticmethod
     def float2bits(f: float)-> int:
         s = struct.pack('>d', f)
         return struct.unpack('>q', s)[0]
-    
+
     @staticmethod
     def bitsToFloat(b: int) -> float:
         s = struct.pack('>q', b)
         return struct.unpack('>d', s)[0]
-    
+
     def getDouble(self) -> float:
         if ASSUME_IEEE_DOUBLE:
             return DoubleBits.bitsToFloat(self.x)
         return self.x
-        
+
     @staticmethod
     def powerOf2(exp: int) -> float:
-        
+
         if exp > 1023 or exp < -1022:
             raise ValueError("Exponent out of bounds valid range:[-1022 - 1023] got:{}".format(exp))
-            
+
         if ASSUME_IEEE_DOUBLE:
             expBias = exp + DoubleBits.EXPONENT_BIAS
             res = expBias << 52
             return DoubleBits.bitsToFloat(res)
-        
+
         return pow(2.0, exp)
 
     @staticmethod
@@ -394,17 +394,17 @@ class Key():
 
     def _computeKey(self, level, env) -> None:
         quadSize = DoubleBits.powerOf2(level)
-        
+
         self.coord.x = floor(env.minx / quadSize) * quadSize
         self.coord.y = floor(env.miny / quadSize) * quadSize
-        
+
         self.env.init(
             self.coord.x,
             self.coord.x + quadSize,
             self.coord.y,
             self.coord.y + quadSize)
         logger.debug("_computeKey level:%s quadSize:%s env:%s", level, quadSize, self.env)
-        
+
 
 class NodeBase():
     """
@@ -433,7 +433,7 @@ class NodeBase():
     def visit(self, env, visitor):
         if not self.isSearchMatch(env):
             return
-            
+
         self.visitItems(env, visitor)
 
         for i in range(4):

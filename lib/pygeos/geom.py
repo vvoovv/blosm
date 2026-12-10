@@ -999,7 +999,7 @@ class Polygon(Geometry, Polygonal):
         self._env = None
         self._area = None
         self._exteriorArea = None
-        
+
         if exterior is None:
             self.exterior = self._factory.createLinearRing(None)
         else:
@@ -1096,24 +1096,24 @@ class Polygon(Geometry, Polygonal):
         if self._exteriorArea is None:
             self._exteriorArea = abs(CGAlgorithms.signedArea(self.exterior.coords))
         return self._exteriorArea
-        
+
     @property
     def length(self):
         length = self.exterior.length
         for hole in self.interiors:
             length += hole.length
         return length
-    
+
     @property
     def is_rectangle(self):
         if len(self.interiors) > 0:
             return False
-        
+
         coords = self.exterior.coords
-            
+
         if len(coords) != 5:
             return False
-        
+
         # check vertices have correct values
         env = self.envelope
         for i in range(5):
@@ -1123,7 +1123,7 @@ class Polygon(Geometry, Polygonal):
             y = coords[i].y
             if (not (y == env.miny or y == env.maxy)):
                 return False
-        
+
         # check vertices are in right order
         prevX = coords[0].x
         prevY = coords[0].y
@@ -1137,7 +1137,7 @@ class Polygon(Geometry, Polygonal):
             prevX = x
             prevY = y
         return True
-    
+
     def normalize(self):
         self._normalize(self.exterior, True)
         for hole in self.interiors:
@@ -1161,10 +1161,10 @@ class Polygon(Geometry, Polygonal):
         ring.coords = uniqueCoords
 
     def geometryChangedAction(self):
-        self._env = None    
+        self._env = None
         self._area = None
         self._exteriorArea = None
-        
+
     @property
     def type_id(self):
         """

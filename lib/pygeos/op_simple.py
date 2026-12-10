@@ -111,7 +111,7 @@ class IsSimpleOp():
          * @return true if the geometry is simple
         """
         self._nonSimpleLocation = None
-        
+
         type_id = self._geom.type_id
 
         if type_id in [

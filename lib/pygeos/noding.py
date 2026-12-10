@@ -407,7 +407,7 @@ class SegmentNodeList():
         logger.debug("SegmentNodeList.createSplitEdge(%s) s0:%s s1:%s %s-%s",
             len(pts),
             ei0.segmentIndex,
-            ei1.segmentIndex, 
+            ei1.segmentIndex,
             pts[0],
             pts[-1]
             )

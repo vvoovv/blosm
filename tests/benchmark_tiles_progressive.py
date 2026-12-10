@@ -24,12 +24,13 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gltf_test_support import bpy, PACKAGE, REPO, fixture, make_glb, reset_scene
 import addon_utils
+from release_target import HELSINKI_ROOT
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--artifacts', type=Path, required=True)
 parser.add_argument('--count', type=int, default=2000)
 parser.add_argument('--sample', choices=('synthetic', 'helsinki'), default='synthetic')
-parser.add_argument('--helsinki', type=Path, default=Path('C:/dev/workspace/artifacts/direct_gltf_import/helsinki/1'))
+parser.add_argument('--helsinki', type=Path, default=HELSINKI_ROOT)
 parser.add_argument('--seed-objects', type=int, default=0)
 parser.add_argument('--seed-sample', action='store_true')
 parser.add_argument('--no-undo', action='store_true')

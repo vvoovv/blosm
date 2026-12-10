@@ -81,11 +81,11 @@ class PlanarGraph():
         # DirectedEdge
         self.dirEdges = []
         self._nodeMap = NodeMap()
-    
+
     @property
     def nodes(self):
         return self._nodeMap.values()
-    
+
     def addNode(self, node):
         """
          * Adds a node to the nodeMap, replacing any that is already at that
@@ -500,7 +500,7 @@ class NodeMap(dict):
         if node is not None:
             del self[coord]
         return node
-    
+
     def getNodes(self, nodes):
         nodes.extend(self.values())
 

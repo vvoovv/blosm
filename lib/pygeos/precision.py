@@ -44,20 +44,20 @@ class CommonBits():
      * If there are no common bits, the number computed is 0.0.
      *
     """
-    
+
     def __init__(self):
         self.isFirst = True
         self.common = 0
-        
+
     def add(self, num: float) -> None:
-        
+
         if self.isFirst:
             self.common = num
             self.isFirst = False
             return
-        
+
         self.common = DoubleBits.maximumCommonMantissa(self.common, num)
-        
+
 
 class Translater(CoordinateFilter):
 
@@ -116,7 +116,7 @@ class CommonBitsRemover():
         geom.apply_ro(self.ccFilter)
         self.common = self.ccFilter.common
         self._disabled = self._disabled or (self.common.x == 0.0 and self.common.y == 0.0)
-        
+
     def removeCommonBits(self, geom):
         """
          * Removes the common coordinate bits from a Geometry.
@@ -126,7 +126,7 @@ class CommonBitsRemover():
          *             coordinate bits
          * @return the shifted Geometry
         """
-        # 
+        #
         if self._disabled:
             return geom
         invCoord = Coordinate(-self.common.x, -self.common.y)
@@ -209,16 +209,16 @@ class GeometryPrecisionReducer():
         self._factory = geometryFactory
         if geometryFactory is not None and precisionModel is None:
             self.precisionModel = geometryFactory.precisionModel
-        else:    
+        else:
             self.precisionModel = precisionModel
-            
+
         self.removeCollapsed = True
         self.isPointwise = False
         # prevent infinite loop
         self.preventTopologyCheck = preventTopologyCheck
-        
+
     def _reducePointwise(self, geom):
-        
+
         if self._factory is not None:
             geomEdit = GeometryEditor(self._factory)
         else:
@@ -228,17 +228,17 @@ class GeometryPrecisionReducer():
          * to produce correct topology
         """
         finalRemoveCollapsed = self.removeCollapsed
-        
+
         if geom.dimension > 1:
             finalRemoveCollapsed = True
 
         prco = PrecisionReducerCoordinateOperation(self.precisionModel, finalRemoveCollapsed)
         return geomEdit.edit(geom, prco)
-        
+
     def _reduce(self, geom):
         # dynamic import to prevent dep loop
         from .op_valid import IsValidOp
-        
+
         res = self._reducePointwise(geom)
 
         if self.isPointwise:
@@ -248,10 +248,10 @@ class GeometryPrecisionReducer():
                 GeomTypeId.GEOS_POLYGON,
                 GeomTypeId.GEOS_MULTIPOLYGON]:
             return res
-        
+
         # Geometry is polygonal - test if topology needs to be fixed
         ivo = IsValidOp(res)
-        
+
         # poygon is valid, nothing to do
         if ivo.is_valid:
             return res
@@ -265,14 +265,14 @@ class GeometryPrecisionReducer():
             res = self.fixMultipolygonTopology(res)
             logger.debug("ATTEMPT_TO_FIX: %s succeeded", ivo.validErr)
             return res
-        """    
+        """
         # hack to fix topology -> may lead to infinite loop
         return self.fixPolygonalTopology(res)
-    
+
     def fixMultipolygonTopology(self, geom):
         logger.debug("GeometryPrecisionReducer.fixMultipolygonTopology() union() hack")
         geomToUnion = geom
-        
+
         """
          * If precision model was *not* changed, need to flip
          * geometry to targetPM, buffer in that model, then flip back
@@ -280,18 +280,18 @@ class GeometryPrecisionReducer():
         if self._factory is None:
             tmpFactory = self.createFactory(geom._factory, self.precisionModel)
             geomToUnion = tmpFactory.createGeometry(geom)
-        
+
         res = geomToUnion.union()
-        
+
         if self._factory is None:
             res = geom._factory.createGeometry(geomToUnion)
-            
+
         return res
-   
+
     def fixPolygonalTopology(self, geom):
         logger.debug("GeometryPrecisionReducer.fixPolygonalTopology() buffer(0) hack")
         geomToBuffer = geom
-        
+
         """
          * If precision model was *not* changed, need to flip
          * geometry to targetPM, buffer in that model, then flip back
@@ -299,13 +299,13 @@ class GeometryPrecisionReducer():
         if self._factory is None:
             tmpFactory = self.createFactory(geom._factory, self.precisionModel)
             geomToBuffer = tmpFactory.createGeometry(geom)
-        
+
         # buffer may call this one back in infinite loop
         bufGeom = geomToBuffer.buffer(0)
-        
+
         if self._factory is None:
             bufGeom = geom._factory.createGeometry(bufGeom)
-            
+
         return bufGeom
 
     def createFactory(self, oldGF, newPM):

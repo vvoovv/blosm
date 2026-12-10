@@ -80,7 +80,7 @@ class DouglasPeuckerLineSimplifier():
                     # close the ring
                     newCoords.append(newCoords[0])
                     return newCoords
-        
+
         return [coord for i, coord in enumerate(self.coords) if self.usePt[i]]
 
     def simplifySection(self, i: int, j: int) -> None:
@@ -375,7 +375,7 @@ class TaggedLineStringSimplifier():
             return
         self.simplifySection(0, len(self.coords) - 1, 0)
         logger.debug("TaggedLineStringSimplifier.simplify segs:%s result:%s", len(self.line.segs), self.line.resultSize)
-            
+
     def simplifySection(self, i: int, j: int, depth: int) -> None:
         depth += 1
         sectionIndex = [0, 0]
@@ -504,7 +504,7 @@ class TaggedLineStringSimplifier():
 
 
 class TaggedLinesSimplifier():
-    
+
     def __init__(self):
 
         # LineSegmentIndex
@@ -543,7 +543,7 @@ class LinesMap(dict):
         tl = self.find(id(geom))
         if tl is None:
             self[id(geom)] = taggedLine
-            
+
     def find(self, geom):
         return self.get(id(geom))
 

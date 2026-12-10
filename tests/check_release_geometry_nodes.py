@@ -100,6 +100,42 @@ class GeometryNodesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gn.setGnInput(empty, "missing", 1.0)
 
+    def test_modifier_state_tracks_socket_values_modes_and_output_attributes(self):
+        initial = gn.getGnModifierState(self.mod)
+        self.assertEqual(initial, gn.getGnModifierState(self.mod))
+        for kind, value in (("Bool", True), ("Float", 12.5), ("Int", 3),
+                            ("Vector", (2.0, 3.0, 4.0)), ("Color", (1.0, .5, .25, 1.0)),
+                            ("String", "changed"), ("Object", self.obj)):
+            identifier = self.sockets[kind].identifier
+            original = gn.getGnInput(self.mod, identifier)
+            if hasattr(original, '__len__') and not isinstance(original, str):
+                original = tuple(original)
+            gn.setGnInput(self.mod, identifier, value)
+            self.assertNotEqual(initial, gn.getGnModifierState(self.mod), kind)
+            gn.setGnInput(self.mod, identifier, original)
+            self.assertEqual(initial, gn.getGnModifierState(self.mod), kind)
+        identifier = self.sockets["Float"].identifier
+        gn.useAttributeForGnInput(self.mod, identifier, "terrain_height")
+        attribute_state = gn.getGnModifierState(self.mod)
+        self.assertNotEqual(initial, attribute_state)
+        gn.useAttributeForGnInput(self.mod, identifier, "other_height")
+        self.assertNotEqual(attribute_state, gn.getGnModifierState(self.mod))
+        gn.setGnInput(self.mod, identifier, 0.0)
+        before_output = gn.getGnModifierState(self.mod)
+        gn.setGnOutputAttribute(self.mod, self.fieldOutput.identifier, "terrain_output")
+        self.assertNotEqual(before_output, gn.getGnModifierState(self.mod))
+        for kind, blocks in (("Material", bpy.data.materials), ("Collection", bpy.data.collections)):
+            block = blocks.new("GN state reference")
+            identifier = self.sockets[kind].identifier
+            before = gn.getGnModifierState(self.mod)
+            gn.setGnInput(self.mod, identifier, block)
+            self.assertNotEqual(before, gn.getGnModifierState(self.mod))
+            gn.setGnInput(self.mod, identifier, None)
+            self.assertEqual(before, gn.getGnModifierState(self.mod))
+            blocks.remove(block)
+        empty = self.obj.modifiers.new("Unassigned group", 'NODES')
+        self.assertEqual(gn.getGnModifierState(empty), ())
+
     def test_evaluated_geometry_updates(self):
         inputs = self.group.nodes.new('NodeGroupInput')
         output = self.group.nodes.new('NodeGroupOutput')

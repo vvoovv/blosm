@@ -101,11 +101,11 @@ class PolygonsUnionOp():
 
         op = PolygonsUnionOp(geoms)
         return op._union()
-    
+
     @staticmethod
     def poly_area_gt(a, b):
         return a.exterior_area > b.exterior_area
-        
+
     @staticmethod
     def filter_nested(polys):
         """
@@ -114,7 +114,7 @@ class PolygonsUnionOp():
         quicksort(polys, PolygonsUnionOp.poly_area_gt)
         to_remove = []
         n_polys = len(polys)
-        
+
         for i, poly in enumerate(polys):
             if i in to_remove:
                 continue
@@ -127,13 +127,13 @@ class PolygonsUnionOp():
         to_remove.sort()
         for i in reversed(to_remove):
             polys.pop(i)
-        
+
     def _union(self):
         # copy points from input Geometries.
         # This ensures that any Point geometries
         # in the input are considered for inclusion in the result set
         logger.debug("PolygonsUnionOp._union() segments map")
-        
+
         for geom in self.geoms:
             self.addPolygon(geom)
 
@@ -156,6 +156,6 @@ class PolygonsUnionOp():
         # Sort polygons by area before this check
         # to ensure right check order
         PolygonsUnionOp.filter_nested(polys)
-            
+
         logger.debug("PolygonsUnionOp._union() done %s", len(polys))
         return polys

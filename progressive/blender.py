@@ -14,6 +14,7 @@ from ..app.blender import app
 from ..app.import_performance import import_performance
 
 active = None
+blocking_status = None
 
 
 def _revision(adapter):
@@ -26,7 +27,7 @@ def _revision(adapter):
 
 def is_busy():
     from ..app.blender import app
-    return active is not None or getattr(app, 'overlay_running', False)
+    return active is not None or blocking_status is not None or getattr(app, 'overlay_running', False)
 
 
 @contextmanager
@@ -90,6 +91,20 @@ def redraw():
                 area.tag_redraw()
 
 
+def show_blocking_status(message):
+    # Paint the panel once before the synchronous import takes the UI thread.
+    global blocking_status
+    if bpy.app.background or not bpy.ops.wm.redraw_timer.poll():
+        return
+    blocking_status = message
+    try:
+        redraw()
+        bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=1)
+    finally:
+        blocking_status = None
+        redraw()
+
+
 def start(adapter, context):
     global active
     if active is not None:
@@ -135,7 +150,7 @@ class Controller:
         with import_performance(bpy.context, app.addonName), \
                 bpy.context.temp_override(window=self.window, scene=adapter.scene,
                                           view_layer=adapter.view_layer):
-            adapter.job.step()
+            getattr(adapter.job, "step_from_timer", adapter.job.step)()
             if adapter.revision != revision:
                 self.checkpoint()
         if adapter.job.done:
@@ -197,7 +212,9 @@ def _tick():
         if controller is not None:
             controller.adapter.job.error = exc
             controller.close()
-    return 0.03 if active is not None else None
+    if active is None:
+        return None
+    return 0.15 if getattr(active.adapter, 'blocking_status', None) else 0.03
 
 
 def _reap():
@@ -219,6 +236,36 @@ class BLOSM_OT_CancelProgressive(bpy.types.Operator):
         if active is not None:
             active.close()
         return {'FINISHED'}
+
+
+class BLOSM_OT_ConfirmExtracts(bpy.types.Operator):
+    bl_idname = 'blosm.confirm_extracts'
+    bl_label = 'Regional extracts'
+    bl_options = {'INTERNAL'}
+    title: bpy.props.StringProperty()
+    detail: bpy.props.StringProperty()
+    action: bpy.props.StringProperty()
+
+    def invoke(self, context, event):
+        if active is None:
+            return {'CANCELLED'}
+        self.session = active.adapter
+        return context.window_manager.invoke_props_dialog(
+            self, width=max(480, 32 + 7 * max(map(len, self.detail.splitlines()), default=0)),
+            title=self.title, confirm_text=self.action)
+
+    def draw(self, context):
+        for line in self.detail.splitlines():
+            self.layout.label(text=line)
+
+    def execute(self, context):
+        if active is not None and active.adapter is self.session:
+            self.session.confirmed = True
+        return {'FINISHED'}
+
+    def cancel(self, context):
+        if active is not None and active.adapter is self.session:
+            self.session.cancel()
 
 
 class BLOSM_OT_ProgressiveCheckpoint(bpy.types.Operator):
@@ -250,6 +297,7 @@ class BLOSM_OT_ProgressiveReport(bpy.types.Operator):
 
 def register():
     from .ownership import discard_pending_history
+    bpy.utils.register_class(BLOSM_OT_ConfirmExtracts)
     bpy.utils.register_class(BLOSM_OT_CancelProgressive)
     bpy.utils.register_class(BLOSM_OT_ProgressiveCheckpoint)
     bpy.utils.register_class(BLOSM_OT_ProgressiveReport)
@@ -271,3 +319,4 @@ def unregister():
     bpy.utils.unregister_class(BLOSM_OT_ProgressiveReport)
     bpy.utils.unregister_class(BLOSM_OT_ProgressiveCheckpoint)
     bpy.utils.unregister_class(BLOSM_OT_CancelProgressive)
+    bpy.utils.unregister_class(BLOSM_OT_ConfirmExtracts)

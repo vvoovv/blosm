@@ -53,7 +53,7 @@ class SegmentIntersectionTester():
     def __init__(self):
         self.li = LineIntersector()
         self.hasIntersection = False
-    
+
     def hasIntersectionWithLineStrings(self, line, lines) -> bool:
         self.hasIntersection = False
         for testline in lines:
@@ -61,7 +61,7 @@ class SegmentIntersectionTester():
             if self.hasIntersection:
                 break
         return self.hasIntersection
-            
+
     def findIntersection(self, line, testLine):
         seq0 = line.coords
         seq1 = testLine.coords
@@ -70,13 +70,13 @@ class SegmentIntersectionTester():
             p1 = seq0[i]
             for j in range(1, len(seq1)):
                 q0 = seq1[j - 1]
-                q1 = seq1[j]    
+                q1 = seq1[j]
                 self.li.computeLinesIntersection(p0, p1, q0, q1)
                 if self.li.hasIntersection:
                     self.hasIntersection = True
-                    return self.hasIntersection            
+                    return self.hasIntersection
         return self.hasIntersection
-            
+
     def hasIntersectionWithEnvelopeFilter(self, line, testLine):
         """
          * Tests the segments of a LineString against the segs in
@@ -102,13 +102,13 @@ class SegmentIntersectionTester():
                 continue
             for j in range(1, len(seq1)):
                 q0 = seq1[j - 1]
-                q1 = seq1[j]    
+                q1 = seq1[j]
                 self.li.computeLinesIntersection(p0, p1, q0, q1)
                 if self.li.hasIntersection:
                     self.hasIntersection = True
-                    return self.hasIntersection            
+                    return self.hasIntersection
         return self.hasIntersection
-        
+
 
 class EnvelopeIntersectsVisitor(ShortCircuitedGeometryVisitor):
 
@@ -116,7 +116,7 @@ class EnvelopeIntersectsVisitor(ShortCircuitedGeometryVisitor):
         ShortCircuitedGeometryVisitor.__init__(self)
         self.env = envelope
         self.intersects = False
-        
+
     def visit(self, element) -> None:
         """*
          * Reports whether it can be concluded that an intersection occurs,
@@ -126,7 +126,7 @@ class EnvelopeIntersectsVisitor(ShortCircuitedGeometryVisitor):
          * <code>false</code> if no conclusion can be made
         """
         env = element.envelope
-        
+
         # skip if envelopes do not intersect
         if not self.env.intersects(env):
             return
@@ -135,7 +135,7 @@ class EnvelopeIntersectsVisitor(ShortCircuitedGeometryVisitor):
         if self.env.contains(env):
             self.intersects = True
             return
-        
+
 
         """
          * Since the envelopes intersect and the test element is
@@ -151,14 +151,14 @@ class EnvelopeIntersectsVisitor(ShortCircuitedGeometryVisitor):
         if env.minx >= self.env.minx and env.maxx <= self.env.maxx:
             self.intersects = True
             return
-        
+
         if env.miny >= self.env.miny and env.maxy <= self.env.maxy:
             self.intersects = True
             return
-        
+
     def isDone(self) -> bool:
         return self.intersects
-        
+
 
 class ContainsPointVisitor(ShortCircuitedGeometryVisitor):
     """*
@@ -170,31 +170,31 @@ class ContainsPointVisitor(ShortCircuitedGeometryVisitor):
         self.env = geom.envelope
         self.coords = geom.exterior.coords
         self.contains = False
-    
+
     def visit(self, geom) -> None:
-    
+
         # if test geometry is not polygonal this check is not needed
-        if not geom.type_id == GeomTypeId.GEOS_POLYGON: 
+        if not geom.type_id == GeomTypeId.GEOS_POLYGON:
             return
-        
+
         env = geom.envelope
-        
+
         if not self.env.intersects(env):
             return
-        
+
         # test each corner of rectangle for inclusion
         for coord in self.coords:
-            
+
             if not env.contains(coord):
                 continue
 
             # check rect point in poly (rect is known not to
             # touch polygon at this point)
             if SimplePointInAreaLocator.containsPointInPolygon(coord, geom):
-            
+
                 self.contains = True
                 return
-            
+
     def isDone(self) -> bool:
         return self.contains
 
@@ -206,19 +206,19 @@ class LineIntersectsVisitor(ShortCircuitedGeometryVisitor):
         self.env = geom.envelope
         self.line = geom.exterior
         self.intersects = False
-  
+
     def computeSegmentIntersection(self, geom):
-    
+
         # check segment intersection
         # get all lines from geom (e.g. if it's a multi-ring polygon)
         lines = []
         LinearComponentExtracter.getLines(geom, lines)
-         
+
         si = SegmentIntersectionTester()
         if si.hasIntersectionWithLineStrings(self.line, lines):
             self.intersects = True
             return
-    
+
     def visit(self, geom) -> None:
 
         env = geom.envelope
@@ -228,23 +228,23 @@ class LineIntersectsVisitor(ShortCircuitedGeometryVisitor):
             return
 
         self.computeSegmentIntersection(geom)
-    
+
     def isDone(self) -> bool:
         return self.intersects
-    
+
 
 class RectangleIntersects():
     def __init__(self, geom):
         self.rectangle = geom
         self.env = geom.envelope
-    
+
     @staticmethod
     def intersects(rect, geom) -> bool:
         rp = RectangleIntersects(rect)
         return rp._intersects(geom)
-    
+
     def _intersects(self, geom) -> bool:
-    
+
         if not self.env.intersects(geom.envelope):
             return False
 
@@ -267,7 +267,7 @@ class RectangleIntersects():
             return True
 
         return False
-    
+
 
 class RectangleContains():
     """
@@ -408,7 +408,7 @@ class PreparedGeometry():
         self.representativePts = []
         ComponentCoordinateExtracter.getCoordinates(geom, self.representativePts)
         logger.debug("PreparedGeometry.setGeometry() pts:%s", len(self.representativePts))
-        
+
     def envelopeIntersects(self, geom) -> bool:
         """
          * Determines whether a Geometry g interacts with
@@ -510,11 +510,11 @@ class PreparedLineString(PreparedGeometry):
         PreparedGeometry.__init__(self, geom)
         # noding.FastSegmentSetIntersectionFinder
         self._segIntFinder = None
-    
+
     @property
     def intersectionFinder(self):
         if self._segIntFinder is None:
-            segStrings = [] 
+            segStrings = []
             SegmentStringUtil.extractSegmentStrings(self.geom, segStrings)
             self._segIntFinder = FastSegmentSetIntersectionFinder(segStrings)
         return self._segIntFinder
@@ -897,7 +897,7 @@ class PreparedPolygon(PreparedGeometry):
         # algorithm.locate.PointOnGeometryLocator
         self._ptOnGeomLoc = None
 
-    @property    
+    @property
     def intersectionFinder(self):
         if self._segIntFinder is None:
             segStrings = []
@@ -905,7 +905,7 @@ class PreparedPolygon(PreparedGeometry):
             self._segIntFinder = FastSegmentSetIntersectionFinder(segStrings)
         return self._segIntFinder
 
-    @property    
+    @property
     def pointLocator(self):
         if self._ptOnGeomLoc is None:
             self._ptOnGeomLoc = IndexedPointInAreaLocator(self.geom)
@@ -982,12 +982,12 @@ class PreparedPolygonIntersects(PreparedPolygonPredicate):
          * @return true if the test geometry intersects
         """
         # logger.debug("PreparedPolygonIntersects._intersects() type:%s", type(geom).__name__)
-        
+
         isInPrepGeomArea = self.isAnyTestComponentInTarget(geom)
 
         if isInPrepGeomArea:
             return True
-        
+
         if (geom.type_id == GeomTypeId.GEOS_POINT or
                 geom.type_id == GeomTypeId.GEOS_MULTIPOINT):
             return False
@@ -998,10 +998,10 @@ class PreparedPolygonIntersects(PreparedPolygonPredicate):
         SegmentStringUtil.extractSegmentStrings(geom, lineSegStr)
         # logger.debug("PreparedPolygonIntersects._intersects() lines:%s", len(lineSegStr))
         segsIntersect = self.prep.intersectionFinder.intersects(lineSegStr)
-        
+
         if segsIntersect:
             return True
-        
+
         # If the test has dimension = 2 as well, it is necessary to
         # test for proper inclusion of the target.
         # Since no segments intersect, it is sufficient to test representative points.
@@ -1221,11 +1221,11 @@ class PreparedGeometryFactory():
         """
         pf = PreparedGeometryFactory()
         return pf.create(geom)
-    
+
     @staticmethod
-    def prep(geom):    
+    def prep(geom):
         return PreparedGeometryFactory.prepare(geom)
-        
+
     def create(self, geom):
         """
          * Creates a new {@link PreparedGeometry} appropriate for the argument {@link Geometry}.

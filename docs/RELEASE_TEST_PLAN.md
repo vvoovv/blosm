@@ -65,7 +65,7 @@ Current logs:
 - `../artifacts/blosm_release_tests/2026-11-09_a89dc20_audit/standalone-tests.log` — sandbox-limited attempt.
 
 The owner supplied a real GPX fixture, copied into
-`../artifacts/blosm_release_tests/fixtures/gpx/2026-04-16_13-16_Thu.gpx`.
+`../blosm_build_assets/fixtures/gpx/2026-04-16_13-16_Thu.gpx`.
 The synthetic GPX and its validation report were deleted at the owner's request.
 The real GPX copy has been verified by SHA-256; its Blender import has not yet
 been tested. The owner's Buildify setup was also moved to the fixture library;
@@ -242,11 +242,11 @@ no runner, workflow, remote repository or external storage was configured.
 
 | Content or workload | Recommended location |
 | --- | --- |
-| Test code, fixture generators, expected-value definitions and fixture hashes | Blosm repository, alongside the code they qualify. Use the owner's existing OSM repository and artifact fixtures at the locations below. Exclude development tests and CI files from the customer distribution ZIP through the actual packaging route. |
+| Test code, fixture generators, expected-value definitions and fixture hashes | Blosm repository, alongside the code they qualify. Use the owner's existing OSM repository and build-assets fixtures at the locations below. Exclude development tests and CI files from the customer distribution ZIP through the actual packaging route. |
 | Fast standalone/local-HTTP tests and small background Blender smoke tests | GitHub Actions with GitHub-hosted runners; execute on relevant pushes and pull requests. Pin Blender versions/builds rather than depend on whatever is preinstalled. |
 | Full Blender version matrix, real UI/Undo tests, compositing, baking and visual/performance tests | A dedicated Windows test machine, initially invoked locally and optionally connected as a self-hosted GitHub Actions runner. Use a dedicated desktop session for UI tests and isolated Blender profiles. Run heavy jobs serially for reproducible timings. Restrict this runner to trusted commits. |
 | Pro asset packages and larger licensed or downloaded fixtures | Provisioned storage available to the test machine, with recorded versions/hashes and controlled access. Avoid embedding customer asset packages or credentials in the test repository or uploaded reports. |
-| Reusable GPX and Geometry Nodes `.blend` inputs | `../artifacts/blosm_release_tests/fixtures/`, separate from disposable run outputs. Use the supplied real GPX and Buildify file listed below, and record their hashes. |
+| Reusable GPX and Geometry Nodes `.blend` inputs | `../blosm_build_assets/fixtures/`, separate from disposable run outputs. Use the supplied real GPX and Buildify file listed below, and record their hashes. |
 | OSM input files | Use `../osm_extracts` directly; keep the OSM dataset in its dedicated repository. |
 | Per-run generated fixtures, imported scenes, renders, logs and JSON reports | `../artifacts/blosm_release_tests/<commit>/<run>/`. Keep these outputs out of Git. |
 | CI results for review | GitHub Actions summaries and uploaded workflow artifacts, especially failure logs and image differences. Choose a retention period for routine runs and retain final release qualification evidence in durable project storage. Do not use expiring CI artifacts as the sole fixture source or release archive. |
@@ -273,8 +273,8 @@ The owner selected these actual input locations on 2026-11-09:
 | Input | Location and handling |
 | --- | --- |
 | OSM files | `../osm_extracts` — use the existing `prochitecture/osm_extracts` repository directly, without copying it into Blosm. The supplied path used singular `osm_extract`; the verified existing checkout uses plural `osm_extracts`. |
-| Real GPX | `../artifacts/blosm_release_tests/fixtures/gpx/2026-04-16_13-16_Thu.gpx` — copied from the owner-supplied file; original retained. |
-| GN 2D setup | `../artifacts/blosm_release_tests/fixtures/gn2d/buildify_1.0.blend` — moved from the owner-supplied file into the fixture library. |
+| Real GPX | `../blosm_build_assets/fixtures/gpx/2026-04-16_13-16_Thu.gpx` — copied from the owner-supplied file; original retained. |
+| GN 2D setup | `../blosm_build_assets/fixtures/gn2d/buildify_1.0.blend` — moved from the owner-supplied file into the fixture library. |
 
 Verified SHA-256 values after transfer:
 

@@ -806,7 +806,7 @@ class Polygonizer():
         # Polygon
         self.polyList = None
         self.skip_validity_check = skip_validity_check
-        
+
     def addGeometryList(self, geomList):
         """
          * Add a collection of geometries to be polygonized.

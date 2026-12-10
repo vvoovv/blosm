@@ -199,6 +199,8 @@ class BlenderApp(BaseApp):
             return self.validateAssetsDirContent(context, settings=settings, preferences=prefs)
 
     def initOsm(self, op, context, defer_download=False, settings=None, preferences=None):
+        # Empty extents and cancellations can reach cleanup before setTerrain.
+        self.terrain = None
         super().initOsm()
 
         addonName = self.addonName
@@ -240,7 +242,7 @@ class BlenderApp(BaseApp):
         
         if addon.osmSource == "server" and not defer_download:
             self.downloadOsmFile(osmDir, self.minLon, self.minLat, self.maxLon, self.maxLat)
-        elif addon.osmSource != "server":
+        elif addon.osmSource == "file":
             self.osmFilepath = os.path.realpath(bpy.path.abspath(self.osmFilepath))
 
         # dealing with export to the popular 3D formats

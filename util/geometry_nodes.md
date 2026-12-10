@@ -56,3 +56,8 @@ blender --background --factory-startup --python-exit-code 1 --python tests/test_
 The test loads this helper directly, without enabling Blosm or opening user
 files. It exercises real modifier values, attributes, socket validation, and
 evaluated geometry.
+
+`getGnModifierState(modifier)` returns an immutable snapshot of input values,
+input modes, referenced data blocks and output attribute names for change
+detection. It reads the typed interface when available, otherwise the legacy
+modifier properties, without modifying the modifier or node group.

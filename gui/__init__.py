@@ -402,7 +402,8 @@ class BLOSM_PT_Extent(bpy.types.Panel):
         layout = self.layout
         addon = context.scene.blosm
         
-        if (addon.dataType == "osm" and addon.osmSource == "server") or\
+        file_extent = addon.osmSource == "file" and addon.coordinatesAsFilter
+        if (addon.dataType == "osm" and (addon.osmSource != "file" or file_extent)) or\
             (addon.dataType == "overlay" and not bpy.data.objects.get(addon.terrainObject)) or\
             addon.dataType == "terrain" or\
             addon.dataType == "3d-tiles":
@@ -430,8 +431,14 @@ class BLOSM_PT_Extent(bpy.types.Panel):
             box.prop(addon, 'progressiveImport')
         row = box.row(align=True)
         row.prop(addon, "dataType", text="")
+        row.operator_context = 'INVOKE_DEFAULT'
         row.operator("blosm.import_data", text="import")
-        if progressiveImport.active is not None:
+        blocking_status = progressiveImport.blocking_status or getattr(
+            getattr(progressiveImport.active, 'adapter', None), 'blocking_status', None)
+        if blocking_status:
+            box.label(text=blocking_status)
+            box.label(text="Blender will respond when the import finishes.")
+        elif progressiveImport.active is not None:
             box.label(text=progressiveImport.active.status)
             box.operator('blosm.cancel_progressive', text='Cancel import', icon='CANCEL')
 
@@ -492,9 +499,11 @@ class BLOSM_PT_Settings(bpy.types.Panel):
         mode3dRealistic = _has3dRealistic and addon.mode == "3Drealistic"
         
         box = layout.box()
-        box.prop(addon, "osmSource", text="Import from")
+        box.label(text="Import from:")
+        box.column(align=True).prop(addon, "osmSource", expand=True)
         if addon.osmSource == "file":
             box.prop(addon, "osmFilepath", text="File")
+            box.prop(addon, "coordinatesAsFilter")
         
         layout.box().prop_search(addon, "terrainObject", context.scene, "objects")
             
@@ -810,17 +819,24 @@ class BlosmProperties(bpy.types.PropertyGroup):
     osmSource: bpy.props.EnumProperty(
         name = "Import OpenStreetMap from",
         items = (
-            ("server", "server", "remote server"),
-            ("file", "file", "file on the local disk")
+            ("server", "Database server", "Request the selected area from an OpenStreetMap database server", 0),
+            ("extracts", "Regional extracts", "Use cached regional files or download missing files from Geofabrik. Importing the selected area from regional extracts typically takes longer than using the database server, even with cached files.", 2),
+            ("file", "Local file", "Import an OSM XML or PBF file from disk", 1)
         ),
-        description = "From where to import OpenStreetMap data: remote server or a file on the local disk",
+        description = "Source of OpenStreetMap data",
         default = "server"
     )
     
+    coordinatesAsFilter: bpy.props.BoolProperty(
+        name = "Filter by coordinates",
+        description = "Import features intersecting the selected extent, keeping their complete geometry",
+        default = False
+    )
+
     osmFilepath: bpy.props.StringProperty(
         name = "OpenStreetMap file",
         subtype = 'FILE_PATH',
-        description = "Path to an OpenStreetMap file for import"
+        description = "Path to a local .osm or .osm.pbf file"
     )
     
     dataType: bpy.props.EnumProperty(

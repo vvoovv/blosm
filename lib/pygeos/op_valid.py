@@ -52,7 +52,7 @@ from .op_overlay import (
     OverlayNodeFactory
     )
 
-    
+
 class TopologyErrors():
     eError = 0
     eRepeatedPoint = 1
@@ -130,7 +130,7 @@ class ConsistentAreaTester():
         # the intersection point found (if any)
         # Coordinate
         self.invalidPoint = None
-    
+
     @property
     def isNodeConsistentArea(self):
         """
@@ -167,7 +167,7 @@ class ConsistentAreaTester():
                 return False
 
         return True
-    
+
     @property
     def hasDuplicateRings(self):
         """
@@ -221,7 +221,7 @@ class ConnectedInteriorTester():
         self._graph = newGeomgraph
         # Coordinate
         self.invalidPoint = None
-        
+
     @property
     def isInteriorsConnected(self):
         # Edge
@@ -544,7 +544,7 @@ class IsValidOp():
 
     def checkValidPolygon(self, g):
         logger.debug("IsValidOp.checkValidPolygon")
-        
+
         self.checkInvalidCoordinates(g.coords)
         if self.validErr is not None:
             return
@@ -557,7 +557,7 @@ class IsValidOp():
         self.checkTooFewPoints(graph)
         if self.validErr is not None:
             return
-            
+
         # compute intersections
         self.checkConsistentArea(graph)
         if self.validErr is not None:
@@ -580,7 +580,7 @@ class IsValidOp():
 
     def checkValidMultiPolygon(self, g):
         logger.debug("IsValidOp.checkValidMultiPolygon")
-        
+
         polys = []
         for poly in g.geoms:
             self.checkInvalidCoordinates(poly)
@@ -653,7 +653,7 @@ class IsValidOp():
         nodeSet = {}
         isFirst = True
         logger.debug("intersections:%s\n%s", len(intersections), "\n".join([str(it) for it in intersections]))
-        
+
         for intersection in intersections:
             if isFirst:
                 isFirst = False

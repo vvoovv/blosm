@@ -22,7 +22,11 @@ One catalog supplies three execution profiles:
 Base excludes only `baking`, `export` and `pml`, recorded as `not_applicable` in a
 full run. Imagery, Geometry Nodes/Buildify, GPX, terrain, OSM and ordinary 3D Tiles
 are common features and must pass in Base. OSM and 3D Tiles retain their tests
-with Single object both enabled and disabled.
+with Single object both enabled and disabled. The OSM progressive suite also
+imports over Geometry Nodes terrain in blocking/progressive modes, checks input
+change cancellation and preserves completed results. The geometry-nodes suite
+checks modifier snapshots for values, references, input modes and output attributes
+against each installed Base/Pro candidate on the configured Blender versions.
 
 Build profiles require a root-layout Blender extension ZIP containing
 `blender_manifest.toml` and `__init__.py`. Use the distributables produced by the
@@ -61,8 +65,8 @@ For development checks against the checkout:
   --blender '../tools/blender/blender.exe' `
   --assets ../test-assets/blosm `
   --osm-root ../osm_extracts `
-  --fixture-root ../artifacts/blosm_release_tests/fixtures `
-  --helsinki ../artifacts/direct_gltf_import/helsinki/1 `
+  --fixture-root ../blosm_build_assets/fixtures `
+  --helsinki ../blosm_build_assets/tiles/helsinki/1 `
   --artifacts ../artifacts/blosm_release_tests/my_run_45
 ```
 
@@ -132,6 +136,11 @@ files currently untracked in that repository must also be provisioned on another
 runner. Do not change input hashes merely to make a failed preflight pass.
 `tests/fixtures/local_catalog.toml` pins the user's real GPX and Buildify binaries.
 There is no synthetic GPX fixture.
+Reusable inputs live in `../blosm_build_assets/fixtures` and
+`../blosm_build_assets/tiles/helsinki`; `manifest.json` in that asset folder
+records every provisioned file's SHA-256. The two local catalog hashes are
+unchanged. Keep generated scenes, caches and reports under `../artifacts`.
+See [build asset provisioning](../../blosm_build/BUILD_ASSETS.md).
 
 `--helsinki` is optional and must name the directory directly containing the
 three downloaded B3DM files. Supplying an empty directory fails. These inputs

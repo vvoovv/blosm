@@ -48,15 +48,15 @@ GEOS_CHECK_VALIDITY = True
 
 
 def check_valid(geom, label: str, doThrow: bool=False, validOnly: bool=False) -> bool:
-    
+
     if not GEOS_CHECK_VALIDITY:
         return True
-        
+
     if geom.type_id in [
             GeomTypeId.GEOS_LINESTRING,
             GeomTypeId.GEOS_LINEARRING,
             GeomTypeId.GEOS_MULTILINESTRING]:
-            
+
         if not validOnly:
             # Lineal geoms
             sop = IsSimpleOp(geom, BoundaryNodeRule.getBoundaryEndPoint())
@@ -65,7 +65,7 @@ def check_valid(geom, label: str, doThrow: bool=False, validOnly: bool=False) ->
                 if doThrow:
                     raise TopologyException("{} is not simple".format(label))
                 return False
-    
+
     else:
         ivo = IsValidOp(geom)
         if not ivo.is_valid:
@@ -86,7 +86,7 @@ def fix_self_intersections(geom, label: str):
     # poygon is valid, nothing to do
     if ivo.is_valid:
         return geom
-    
+
     # Not all invalidities can be fixed by this code
     if ivo.validErr.errorType in [
             TopologyErrors.eRingSelfIntersection,
@@ -95,9 +95,9 @@ def fix_self_intersections(geom, label: str):
         geom = geom.union()
         logger.debug("ATTEMPT_TO_FIX: %s succeeded", ivo.validErr)
         return geom
-    
+
     logger.debug("invalidity detected: %s", ivo.validErr)
-    
+
     return geom
 
 
@@ -133,7 +133,7 @@ def BinaryOp(geom0, geom1, _Op):
 
     origException = None
     optype = type(_Op).__name__
-    
+
     try:
         res = _Op.execute(geom0, geom1)
         check_valid(res, "{} Overlay result between original inputs".format(optype), True, True)
@@ -169,7 +169,7 @@ def BinaryOp(geom0, geom1, _Op):
         check_valid(ret, "{} CBR: result (after common-bits addition)".format(optype), True)
         logger.info("%s CBR succeeded", optype)
         return ret
-        
+
     except TopologyException as ex:
         logger.warning("%s Attempt with CBR failed %s", optype, ex)
         # if ex.coord is not None:
@@ -225,9 +225,9 @@ def BinaryOp(geom0, geom1, _Op):
 
                 check_valid(ret, "{} PR: result (after restore of original precision)".format(optype), True)
                 logger.info("%s Attempt with scale %s succeded", optype, scale)
-                
+
                 return ret
-                
+
             except TopologyException as ex:
                 logger.debug("%s Attempt with reduced scale %s failed %s", optype, scale, ex)
                 if scale == 1:
@@ -240,7 +240,7 @@ def BinaryOp(geom0, geom1, _Op):
         # if ex.coord is not None:
         #    geom0._factory.outputCoord(ex.coord, name=str(ex))
         pass
-    
+
     # USE_TP_SIMPLIFY_POLICY
     logger.debug("%s Trying with simplify", optype)
 
@@ -269,7 +269,7 @@ def BinaryOp(geom0, geom1, _Op):
         # if ex.coord is not None:
         #    geom0._factory.outputCoord(ex.coord, name=str(ex))
         pass
-    
+
     logger.error("%s No attempt worked to union", optype)
 
     raise origException

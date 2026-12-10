@@ -238,7 +238,7 @@ class BufferOp():
 
         # Geometry
         self.result = None
-        
+
     def computeGeometry(self) -> None:
         self.bufferOriginalPrecision()
 
@@ -293,7 +293,7 @@ class BufferOp():
 
         # MCIndexSnapRounder seems to be still bogus
         # inoder = MCIndexSnapRounder(pm)
-        
+
         li = LineIntersector(pm)
         ia = IntersectionAdder(li)
         inoder = MCIndexNoder(ia)
@@ -2452,7 +2452,7 @@ class BufferBuilder():
         self.edgeList = EdgeList()
         # geomgraph.Label
         self.newLabels = []
-        
+
     def buffer(self, geom, distance: float):
         precisionModel = self.workingPrecisionModel
         if precisionModel is None:
@@ -2662,7 +2662,7 @@ class BufferBuilder():
                         )
 
                 mergedLines.pop()
-        
+
         if len(mergedLinesGeom) > 1:
             return self._factory.createMultiLineString(mergedLinesGeom)
         elif len(mergedLinesGeom) == 1:
@@ -2769,7 +2769,7 @@ class BufferBuilder():
             # SubgraphDepthLocater
             locater = SubgraphDepthLocater(processedGraphs)
             outsideDepth = locater.getDepth(p)
-            
+
             subgraph.computeDepth(outsideDepth)
             subgraph.findResultEdges()
 
