@@ -13,13 +13,16 @@ existing implementation until its PADL operations/adapters are available.
 `assets/prochitecture_buildings.runtime.json` maps the role `simple_3d` to the
 current `PADL simple_3d` tree in `prochitecture_buildings.blend`. Import code
 does not contain the tree name. Rename/rebuild it and republish the catalog.
-Loading checks library bytes, recursive graph fingerprints and program identity;
-verified dependencies are reused across objects, service instances and reopen.
-Edited/conflicting assets are refused.
-Blender 5.3 adds `Preserve Normals` to Realize Instances nodes. The identity
-check treats an unlinked `False` value as the Blender 5.2 behavior, retaining
-the existing published fingerprints. A `True` value or connected input remains
-part of the fingerprint, so actual graph edits are still rejected.
+Imports check the library file digest, edition, PADL document and compiler
+identity, and the public input and output sockets. Recursive graph fingerprints
+are reserved for publishing, compiler checks and diagnostics. Test the shipped
+library on each supported Blender version with evaluated building geometry.
+
+Blosm reuses appended groups by source path, revision, file digest and original
+group name. Edits to those groups also affect subsequent imports in the scene.
+An unrelated group with the same display name stays separate. A new library
+revision loads separately and leaves existing buildings on their old groups.
+Linked groups use the retained revision's library path.
 One import batch verifies the shared program once and reuses a temporary status
 reader across its building objects. The reader is removed when the batch ends;
 later imports/independent loads perform their own verification.

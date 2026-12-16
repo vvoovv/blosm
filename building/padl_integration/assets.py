@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from ...app.asset_library import AssetCatalog, AssetRef, BlenderAssetLoader, LibrarySpec
-from ...app.node_group_library import VerifiedNodeGroupLibrary
+from ...app.node_group_library import RuntimeNodeGroupLibrary
 from ...padl.errors import PadlError
 from ...padl.parser import PadlParser
 from ...padl.roof_settings import ROOF_TYPES
@@ -103,5 +103,5 @@ class BuildingProgramLibrary:
             if inputs != {'Geometry', 'Seed', 'Terrain', 'Terrain limits'} or not {'Geometry', 'Status'} <= outputs:
                 raise PadlError('Compiled building asset has an incompatible public interface', code='incompatible_asset')
 
-        return VerifiedNodeGroupLibrary(self._loader).load(
-            AssetRef(spec.key, 'node_groups', record['tree']), record['fingerprint'], validate=validate)
+        return RuntimeNodeGroupLibrary(self._loader).load(
+            AssetRef(spec.key, 'node_groups', record['tree']), validate=validate)

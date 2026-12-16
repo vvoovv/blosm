@@ -63,6 +63,69 @@ def _metadata(value):
     return tuple(_metadata(item) for item in value)
 
 
+class RuntimeNodeGroupLibrary:
+    """Load editable groups by published library revision, without graph checks."""
+
+    def __init__(self, loader):
+        self.loader = loader
+
+    def load(self, reference, *, validate):
+        import bpy
+        if reference.kind != 'node_groups':
+            raise ValueError('Expected a node group')
+        before = set(bpy.data.user_map())
+        try:
+            # Native append reuse ignores revision changes at the same path.
+            # The asset loader instead matches the full provenance of the root.
+            root = self.loader.load(reference)
+            validate(reference, root)
+            if root not in before and not root.library:
+                self._share_dependencies(root, before)
+            if not root.library:
+                root.use_fake_user = True
+            return root
+        except Exception:
+            created = set(bpy.data.user_map()) - before
+            if created:
+                bpy.data.batch_remove(ids=list(created))
+            raise
+
+    def _share_dependencies(self, root, before):
+        """Only redirect newly appended helpers to the same published asset."""
+        import bpy
+        key = self.loader.provenance_key
+        identity = json.loads(root[key])
+        existing = {}
+        appended = []
+        for group in bpy.data.node_groups:
+            if group.library or group == root:
+                continue
+            if group in before:
+                source = group.get(key)
+                if isinstance(source, str):
+                    existing.setdefault(source, group)
+            else:
+                appended.append(group)
+
+        duplicates = []
+        for group in appended:
+            # Blender records the original ID even on a local name collision.
+            # Never infer provenance from the displayed name or a .001 suffix.
+            weak = group.library_weak_reference
+            if not weak:
+                continue
+            identity[3] = weak.id_name[2:]
+            source = json.dumps(identity)
+            canonical = existing.get(source)
+            if canonical is None:
+                group[key] = source
+            else:
+                group.user_remap(canonical)
+                duplicates.append(group)
+        if duplicates:
+            bpy.data.batch_remove(ids=duplicates)
+
+
 class VerifiedNodeGroupLibrary:
     """Share unchanged groups; refuse conflicts without changing existing data.
 
