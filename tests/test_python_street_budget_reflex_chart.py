@@ -56,12 +56,12 @@ class BudgetReflexChartTests(unittest.TestCase):
     def test_layer_budget_enters_the_existing_real_reflex_surface_family(self):
         context,site=fixture();before=context.network.to_dict()
         original=CompoundQuadChart._build_steps;attempts=[]
-        def typed_layer_failure(chart,group,ctx,*,require_quality):
+        def typed_layer_failure(chart,group,ctx,*,require_quality,**options):
             if not chart.four_sided:
                 attempts.append('radial_layer_budget')
                 raise QuadChartLayerBudgetError('Direct quad chart exceeds its layer budget')
             attempts.append('existing_reflex_chart')
-            return original(chart,group,ctx,require_quality=require_quality)
+            return original(chart,group,ctx,require_quality=require_quality,**options)
         with patch.object(CompoundQuadChart,'_build_steps',typed_layer_failure):
             product=JunctionOwnership.surface(context,site.key)
         self.assertIn('existing_reflex_chart',attempts)

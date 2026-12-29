@@ -88,6 +88,11 @@ def compact_return_region():
     return CompoundGroup((owner,),(),(),(BoundaryLoop(np.asarray(points),tuple(labels)),))
 
 
+def _use_existing_rim(self, value):
+    yield
+    return value
+
+
 class LongitudinalQuadTests(unittest.TestCase):
     def test_direct_charts_preserve_curved_fork_profiles_and_physical_outline(self):
         for angle in (0., .7, 2.9):
@@ -98,7 +103,7 @@ class LongitudinalQuadTests(unittest.TestCase):
                     partitioner=CompoundPartitioner(LongitudinalCuts(.7),require_visibility=False),
                     quality_iterations=20,four_sided=True)
                 # This fixture already supplies the sampled analytical rim.
-                with patch.object(AnalyticalBoundarySampler,'build',lambda self,value:value):
+                with patch.object(AnalyticalBoundarySampler, 'build_steps', _use_existing_rim):
                     result = chart._build(group,context,require_quality=True)
                 self.assertLess(result.partition.area_error,1e-7)
                 self.assertLess(len(result.mesh.quads),10000)
@@ -135,7 +140,7 @@ class LongitudinalQuadTests(unittest.TestCase):
         chart=CompoundQuadChart(PatternLibrary(),spacing=.7,
             partitioner=CompoundPartitioner(ReflexCurbCuts(),require_visibility=False),
             quality_iterations=100,four_sided=True)
-        with patch.object(AnalyticalBoundarySampler,'build',lambda self,value:value):
+        with patch.object(AnalyticalBoundarySampler, 'build_steps', _use_existing_rim):
             result=chart._build(group,context,require_quality=True)
         self.assertGreater(len(result.partition.blocks),1)
         self.assertLess(result.partition.area_error,1e-8)

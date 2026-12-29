@@ -27,6 +27,51 @@ def footprint(network):
 
 
 class PythonTerminalMouthTests(unittest.TestCase):
+    def test_selection_cut_keeps_two_valid_rows_and_original_circles(self):
+        from tested_python_streets.mesh import publication_coordinates
+        from tested_python_streets.updates import drain_steps
+        source, = terminal_fixture_networks(model)
+        reference = footprint(source)
+        for end in (0, 1):
+            for mode in (0, 3):
+                with self.subTest(end=end, interpolation=mode):
+                    section = source.sections[0]
+                    points = section.points[::-1] if end else section.points
+                    cut = replace(section, points=points, interpolation=mode, selection_ends=(1-end,))
+                    site = source.intersections[0]
+                    site = replace(site, ends=(model.End(1, end), *site.ends[1:]))
+                    network = replace(source, sections=(cut, *source.sections[1:]),
+                                      intersections=(site,), furniture=())
+                    backend = PythonMeshBackend(network.settings)
+                    initial = backend.prepare(network)
+                    layout = initial.products[footprint_key(site.key)]
+                    for actual, expected in zip(layout.corners, reference.corners):
+                        self.assertEqual(actual.radius, expected.radius)
+                        np.testing.assert_allclose(actual.stations, expected.stations, atol=1e-8)
+                    road = initial.products[model.Key('road', 1)].mesh
+                    junction = initial.products[site.mesh_key].mesh
+                    for mesh in (road, junction):
+                        stored = mesh.with_positions(publication_coordinates(mesh.xyz, 1., physical=True))
+                        self.assertLessEqual(stored.validate()['maximum_edge_ratio'], 8.)
+                    self.assertAlmostEqual(road.validate()['maximum_edge_ratio'], 7.)
+                    np.testing.assert_allclose(road.xyz[road.seams[1-end], 0], points[1-end][0])
+                    for vertex in road.xyz[road.seams[end]]:
+                        self.assertLess(np.linalg.norm(junction.xyz - vertex, axis=1).min(), 1e-8)
+                    backend.commit(initial)
+                    longer = list(points)
+                    longer[1-end] = (5.5, 0., 0.)
+                    edited = replace(network, sections=(replace(cut, points=tuple(longer)), *source.sections[1:]))
+                    changed = backend.prepare(edited)
+                    self.assertAlmostEqual(changed.products[footprint_key(site.key)].mouths[
+                        (1, end)].station, .55 if end else 4.95)
+                    backend.commit(changed)
+                    restored = drain_steps(backend.prepare_steps(network, cooperative_tasks=True))
+                    for key in (model.Key('road', 1), site.mesh_key):
+                        a, b = initial.products[key].mesh, restored.products[key].mesh
+                        np.testing.assert_array_equal(a.xyz, b.xyz)
+                        np.testing.assert_array_equal(a.quads, b.quads)
+                        np.testing.assert_array_equal(a.uv_layers['UVMap'], b.uv_layers['UVMap'])
+
     def test_unresolved_corner_identifies_the_sources_radius_and_available_lengths(self):
         network, = terminal_fixture_networks(model)
         short = replace(network, sections=(replace(network.sections[0], points=((0., 0., 0.), (1., 0., 0.))),

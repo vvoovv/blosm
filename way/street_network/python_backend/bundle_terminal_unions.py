@@ -398,6 +398,28 @@ class TerminalMergedBundlePlan:
         nodes = [paving.lookup[(namespace, ('merged cut', row))] for row in range(len(bridge.back_ids))]
         if any(incidence.get(tuple(sorted((a, b)))) != 2 for a, b in zip(nodes, nodes[1:])):
             raise ValueError('Merged terminal connector and prefix lack whole shared profile edges')
+        limit = 50000*self.settings.resolution
+        available = limit - len(pavement.quads) - len(prefix_grass.quads)
+        if len(remainder.mesh.quads) > available:
+            raise ValueError('Complete terminal union and original remainder exceed their finite quad budget')
+        # The continuous plateau bound does not constrain every tangent of
+        # a skewed bilinear quad. Keep the shared evaluation rim fixed.
+        from .publication_slopes import PublicationSlopeGuard
+        physical_grass = remainder.mesh
+        scale = self.settings.exaggeration
+        stored_grass = PublicationSlopeGuard.physical_buffer(physical_grass, field.datum, scale or 1.)
+        if max(physical_grass.quad_slopes().max(), stored_grass.quad_slopes().max()
+               ) > .1 + PublicationSlopeGuard.tolerance:
+            from .fixed_grass_heights import reconcile
+            xyz = physical_grass.xyz.copy()
+            xyz[:, 2] = field.datum + scale * (xyz[:, 2] - field.datum)
+            _, _, corrected, proof = reconcile(physical_grass.with_positions(xyz),
+                datum=field.datum, ceiling=field.ceiling, exaggeration=scale,
+                physical_mesh=physical_grass, max_cells=available, policy='terminal_remainder')
+            remainder = replace(remainder, mesh=corrected, metadata=dict(remainder.metadata,
+                quality=corrected.validate(), physical_slopes=corrected.slope_statistics(),
+                fixed_grass_reconciliation=proof))
+
         grass = Assembler()
         declared_cap = evaluation_cap.rim
         cap_names = [(namespace, 'evaluation grass', i) for i in range(len(declared_cap))]
@@ -413,7 +435,6 @@ class TerminalMergedBundlePlan:
         nodes = [grass.lookup[name] for name in cap_names]
         if any(incidence.get(tuple(sorted((a, b)))) != 2 for a, b in zip(nodes, nodes[1:])):
             raise ValueError('Terminal prefix and separator remainder lack whole shared computational edges')
-        limit = 50000*self.settings.resolution
         if len(pavement.quads)+len(separator.quads) > limit:
             raise ValueError('Complete terminal union and original remainder exceed their finite quad budget')
         checks = []

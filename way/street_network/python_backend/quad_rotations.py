@@ -86,7 +86,7 @@ class QuadEdgeRotations:
     def improve(self, mesh, relaxation):
         return drain_steps(self.improve_steps(mesh, relaxation))
 
-    def improve_steps(self, mesh, relaxation):
+    def improve_steps(self, mesh, relaxation, *, rim_trial=None):
         """Return the best measured ratio, never a worse final iterate.
 
         Relaxation must retain physical rim vertices. The existing fixed-rim
@@ -115,7 +115,9 @@ class QuadEdgeRotations:
             ratio = rotated.validate()['maximum_edge_ratio']
             if ratio < best_ratio:
                 best, best_ratio = rotated, ratio
-            if hasattr(relaxation, "improve_steps"):
+            if history and rim_trial is not None:
+                current, report = yield from rim_trial.fit_steps(relaxation, rotated)
+            elif hasattr(relaxation, "improve_steps"):
                 current, report = yield from relaxation.improve_steps(rotated)
             else:
                 current, report = relaxation.improve(rotated)

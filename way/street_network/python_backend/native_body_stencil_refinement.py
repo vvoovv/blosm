@@ -89,7 +89,7 @@ def recover_steps(builder,context,group,mesh,refs,conditions,field,body,limit,ma
         raise NativeBodyStencilUnavailable('Native stencil refinement cannot replace a rim or mixed-source anchor conflict')
     references=[]
     for reference in body.references:
-        station,q,valid,proof=reference.inverse(current.xyz[nodes,:2],max_cells=max_cells)
+        station,q,valid,proof=yield from reference.inverse_steps(current.xyz[nodes,:2],max_cells=max_cells)
         if valid.all() and np.max(abs(reference.profile.datum+reference.profile.value(q)-current.xyz[nodes,2]))<=1e-8:
             references.append(reference)
     if len(references)!=1:
@@ -134,7 +134,7 @@ def recover_steps(builder,context,group,mesh,refs,conditions,field,body,limit,ma
         nonlocal current,refs,fixed,body,mapping,selected,lower
         old=np.zeros(len(refined.xyz),bool);old[remap]=True;added=np.flatnonzero(~old)
         refined.xyz[remap]=current.xyz
-        refined.xyz[added,2]=reference.values(refined.xyz[added,:2])
+        refined.xyz[added,2]=yield from reference.values_steps(refined.xyz[added,:2])
         mapping=remap[mapping];refs={int(remap[node]):ref for node,ref in refs.items()}
         fixed=np.zeros(len(refined.xyz),bool);fixed[list(refs)]=True
         if not np.array_equal(refined.xyz[mapping[np.flatnonzero(original_fixed)]],original_rim):
@@ -161,7 +161,7 @@ def recover_steps(builder,context,group,mesh,refs,conditions,field,body,limit,ma
         if len(details['passes'])>=maximum_passes or len(quality_bad)>512:
             raise NativeBodyStencilUnavailable('Native quality refinement exceeds the same three-pass/512-candidate allocation')
         previous=current,refs,fixed,body,mapping
-        refined,remap,split=InteriorQuadRefinement(context.patterns,max_cells=max_cells)._refine(current,quality_bad)
+        refined,remap,split=yield from InteriorQuadRefinement(context.patterns,max_cells=max_cells)._refine_steps(current,quality_bad)
         yield from rebuild(refined,remap,'existing_anisotropic_long_edge',dict(split_interior_edges=split))
         if len(selected):
             from .native_stencil_alignment import align
@@ -186,7 +186,7 @@ def recover_steps(builder,context,group,mesh,refs,conditions,field,body,limit,ma
     if not correction['qualified']:raise NativeBodyStencilUnavailable('Fixed-original shape correction did not meet full quad quality')
     added=np.ones(len(current.xyz),bool);added[mapping]=False
     corrected.xyz[mapping,2]=current.xyz[mapping,2]
-    corrected.xyz[added,2]=reference.values(corrected.xyz[added,:2])
+    corrected.xyz[added,2]=yield from reference.values_steps(corrected.xyz[added,:2])
     if (not np.array_equal(corrected.xyz[mapping,:2],original_mesh.xyz[:,:2])
             or not np.array_equal(corrected.xyz[mapping[np.flatnonzero(original_fixed)]],original_rim)):
         raise NativeBodyStencilUnavailable('Shape correction moved an original guide or physical profile')

@@ -11,7 +11,7 @@ import math
 import numpy as np
 from .mesh import Assembler, cross
 from .model import End, Key
-from .paths import right
+from .paths import right, _planning_frames
 from .providers import Part
 from .updates import FeatureProvider, Task, drain_steps
 from .routes import Route, RouteTopology, route_key
@@ -77,12 +77,14 @@ class Approach:
         # samples or retain whole mesh grids. dtype and shape are significant:
         # Exact/scalar/vector evaluation keeps its established arithmetic.
         key, cache = None, None
-        if station.size <= 256 and station.dtype.kind in 'fiu' and np.all(np.isfinite(station)):
+        if station.size <= 256 and station.dtype.kind in 'fiu' and (
+                math.isfinite(float(station)) if station.ndim == 0 else np.all(np.isfinite(station))):
             key = (station.dtype.str, station.shape, station.tobytes())
             cache = self._frames if station.ndim == 0 else self._array_frames
         if key is not None and key in cache:
             cache.move_to_end(key)
-            return tuple(v.copy() for v in cache[key])
+            p, d, n = cache[key]
+            return p.copy(), d.copy(), n.copy()
         clipped = np.clip(station, 0., self.path.length)
         if getattr(self.path, 'outward', False):
             p, tangent, normal = self.path.frame(clipped)
@@ -95,7 +97,7 @@ class Approach:
         # the intersection. It changes none of the authored centerline controls.
         p = p + np.minimum(station, 0.)[..., None] * tangent
         if key is not None:
-            values = tuple(v.copy() for v in (p, tangent, normal))
+            values = p.copy(), tangent.copy(), normal.copy()
             if station.ndim == 0:
                 cache[key] = values
                 if len(cache) > self.frame_cache_limit:
@@ -117,12 +119,14 @@ class Approach:
 
     def jet(self, station, distance):
         point = self.point(station, distance)
+        return point, self._offset_velocity(station, distance)
+
+    def _offset_velocity(self, station, distance):
         step = 1e-4
         # Offset derivatives include Exact miter interpolation; assuming a
         # unit normal derivative here would change Exact boundary geometry.
         a, b = station - step, min(station + step, self.length)
-        derivative = (self.point(b, distance) - self.point(a, distance)) / (b - a)
-        return point, derivative
+        return (self.point(b, distance) - self.point(a, distance)) / (b - a)
 
     def physical_gradient(self, station, q):
         """Incoming world-XY height gradient, before inspection exaggeration.
@@ -134,7 +138,11 @@ class Approach:
         """
         q = np.asarray(q)
         normal = self.frame(station)[2]
-        velocity = self.jet(station, self.offset + .5 * self.width * q)[1]
+        distance = self.offset + .5 * self.width * q
+        if type(self) is Approach and not any(k in vars(self) for k in ('point', 'frame', 'jet')):
+            velocity = self._offset_velocity(station, distance)
+        else:
+            velocity = self.jet(station, distance)[1]
         covector = right(velocity)
         denominator = np.sum(covector * (.5 * self.width * normal), axis=-1)
         if np.any(abs(denominator) <= 1e-10):
@@ -166,6 +174,15 @@ def _corner(first, second, radius, continuation_angle=0., *, side_override=None,
 
 
 def _corner_steps(first, second, radius, continuation_angle=0., *, side_override=None, median_cap=False):
+    work = _solve_contact_steps(first, second, radius, continuation_angle, side_override, median_cap)
+    plan = _planning_frames.get()
+    if plan is None:
+        return (yield from work)
+    return (yield from plan.contacts.solve(work, first, second, radius, continuation_angle,
+                                           side_override, median_cap))
+
+
+def _solve_contact_steps(first, second, radius, continuation_angle, side_override, median_cap):
     try:
         return (yield from _local_corner_steps(first, second, radius, continuation_angle,
                                                side_override=side_override, median_cap=median_cap))
@@ -354,6 +371,20 @@ class BoundaryCurve:
             lateral = delta - longitudinal
             return self.first + t[..., None] * longitudinal + h[..., None] * lateral
         station = t * self.length
+        if (type(self) is BoundaryCurve and t.ndim == 0 and t.dtype == np.float64 and np.isfinite(station)
+                and self.lengths[2] > self.lengths[1] and type(corner.first) is Approach and type(corner.second) is Approach):
+            if station >= self.lengths[2]:
+                index, offset = 1, self.lengths[2]
+            elif station <= self.lengths[1]:
+                index, offset = 0, 0.
+            else:
+                q = (station-self.lengths[1])/(self.lengths[2]-self.lengths[1])
+                angle = corner.start_angle+np.array([q])*corner.sweep
+                return corner.center+corner.radius*np.array((np.cos(angle)[0], np.sin(angle)[0]))
+            approach, parameters, cumulative, distance = self.leads[index]
+            if cumulative[-1] < 1e-10: return self.contacts[index].copy()
+            st = np.interp(np.asarray([station-offset]), cumulative, parameters)
+            return approach.point(st, distance)[0]
         result = np.empty(t.shape + (2,))
         first = station <= self.lengths[1]
         last = station >= self.lengths[2]
@@ -460,7 +491,7 @@ class IntersectionProvider(FeatureProvider):
                         context, keys, nearby)
                 yield Task(junction.layout_key, deps,
                     lambda context, source=junction, nearby=neighbors: self.layout(context, source, transition_neighbors=nearby),
-                    signature=signature)
+                    signature=signature, version='2-short-transition-clearance')
             if transition_needed:
                 from .bundle_boundaries import candidate_owner
                 from .transitions import published_pavement, pavement_signature
@@ -504,6 +535,12 @@ class IntersectionProvider(FeatureProvider):
 
     @staticmethod
     def curved_boundary(context, junction, approaches, transition_neighbors=()):
+        from .updates import drain_steps
+        return drain_steps(IntersectionProvider.curved_boundary_steps(context, junction, approaches,
+                                                                      transition_neighbors))
+
+    @staticmethod
+    def curved_boundary_steps(context, junction, approaches, transition_neighbors=()):
         """Physical curb contacts and complete profiles, independent of origin.
 
         Local intersections validate their common endpoint in _footprint.
@@ -526,9 +563,8 @@ class IntersectionProvider(FeatureProvider):
                     or abs(first.profile.datum - second.profile.datum) > 1e-8
                     or first.profile.half + second.profile.half != 0
                     or mixed_bend_required(first.source,first.end,second.source,second.end)):
-                from .transitions import SectionTransition, TransitionClearance
-                clearance = TransitionClearance.build(context, approaches, transition_neighbors)
-                transition = SectionTransition.solve(context, junction, approaches, clearance)
+                from .transitions import SectionTransition
+                transition = SectionTransition.solve_layout(context, junction, approaches, transition_neighbors)
                 radial = half_intervals(context.network.settings)
                 mouths = {(a.source.id, a.end): Mouth(d if a.end == 0 else a.length - d, 2 * radial)
                           for a, d in zip(approaches, transition.distances)}
@@ -549,12 +585,12 @@ class IntersectionProvider(FeatureProvider):
             b = approaches[(i + 1) % len(approaches)]
             radius, mode = junction.corner_radius(End(a.source.id, a.end))
             try:
-                corners.append(CornerRadiusPolicy.solve(a, b, radius, mode,
+                corners.append((yield from CornerRadiusPolicy.solve_steps(a, b, radius, mode,
                     math.radians(context.network.settings.continuation_angle_degrees),
                     accept=entrance_fits if mode == 'STYLE' else None,
                     displaced=order is not None,
                     median_cap=(End(a.source.id,a.end),End(b.source.id,b.end))
-                        in getattr(junction,'median_pairs',())))
+                        in getattr(junction,'median_pairs',()))))
             except ValueError as exc:
                 message = f'Corner between Section {a.source.id} end {a.end} and '
                 message += (
@@ -770,6 +806,8 @@ class IntersectionProvider(FeatureProvider):
         ceiling = max(a.profile.rise for a in layout.approaches)
         center_height = float(np.mean([a.profile.rise for a in layout.approaches]))
         assembly = Assembler()
+        tips = []
+        check_tips = not planar and h >= 4 and any(a.profile.peak for a in layout.approaches)
 
         def key(owner, row):
             return ('guide', (owner + 1) % sides, 0) if row == n else ('guide', owner, row)
@@ -797,9 +835,19 @@ class IntersectionProvider(FeatureProvider):
             keys = [key(side, int(round(ti * n))) if vi > 1. - 1e-10 or
                     (ti < 1e-10 and first_count == 0) or (ti > 1. - 1e-10 and last_count == 0)
                     else ('band', side, i) for i, (ti, vi) in enumerate(pattern.uv)]
+            if check_tips:
+                start = len(assembly.quads)
+                if not first_count:
+                    tips.append((start, start, pattern, 'first'))
+                if not last_count:
+                    offset = 0 if first_count else len(pattern.quads) // 2
+                    tips.append((start + offset, start, pattern, 'last'))
             assembly.add(xyz(xy, z), pattern.quads, keys)
 
             pattern = context.patterns.grid(h, h)
+            if check_tips and layout.guide_weights[side] == layout.guide_weights[previous] == 1.:
+                start = len(assembly.quads)
+                tips.append((start, start, pattern, 'core'))
             u, v = pattern.uv.T
             a = cls.guide(layout, side, np.asarray(0.))
             b = cls.guide(layout, side, np.asarray(.5))
@@ -843,6 +891,9 @@ class IntersectionProvider(FeatureProvider):
                     keys.append(identity)
             assembly.add(xyz(xy, z), pattern.quads, keys)
         mesh = assembly.mesh()
+        if tips:
+            from .corner_tips import open_tips
+            open_tips(mesh, tips, settings.exaggeration)
         quality = mesh.validate()
         if planar:
             return Part(junction.key, mesh, dict(quality=quality, rows=n, radial=m,

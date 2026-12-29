@@ -41,6 +41,31 @@ def fixture(reverse=False, mode=0):
 
 
 class NativeCurbConditionTests(unittest.TestCase):
+    def test_native_prefill_matches_both_ends_and_leaves_exact_for_scalar(self):
+        from tested_python_streets.updates import drain_steps
+        from unittest.mock import patch
+        for mode in (0, 3):
+            for reverse in (False, True):
+                context, group, source = fixture(reverse, mode)
+                resolver = SourceCurbConditions(context, group)
+                rules = [resolver.source_rule(source.region.owner, label.index, label.first, label.last)
+                         for label in source.segments if label.kind == 'curb']
+                drain_steps(resolver._prefill_steps(rules))
+                if mode == 0:
+                    self.assertFalse(resolver.native_ends)
+                else:
+                    self.assertTrue(resolver.native_ends)
+                for rule in rules:
+                    for end in (0., 1.):
+                        z, g = resolver._endpoint(rule, end)
+                        height, gradient = rule.sample(end)
+                        self.assertEqual(np.float64(z).tobytes(), np.float64(height).tobytes())
+                        self.assertEqual(g.tobytes(), gradient.tobytes())
+                resolver.native_ends.clear()
+                with patch('tested_python_streets.boundary_jet_batch._samples', side_effect=ValueError):
+                    drain_steps(resolver._prefill_steps(rules))
+                self.assertFalse(resolver.native_ends)
+
     def test_exact_miter_uses_the_actual_one_sided_offset_jacobian(self):
         from tested_python_streets.compound_cycles import PolylineCurb
         for reverse in (False,True):

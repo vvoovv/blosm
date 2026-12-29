@@ -5,6 +5,7 @@ incidence, positions and heights remain authoritative in the physical plane.
 """
 import math
 import numpy as np
+from .updates import drain_steps
 from .mesh import Mesh
 from .model import Key
 from .regions import Region, RegionUnion
@@ -19,6 +20,9 @@ class AngularSeparatorChart:
         self.patterns, self.spacing, self.max_cells = patterns, spacing, max_cells
 
     def build(self, boundary):
+        return drain_steps(self.build_steps(boundary))
+
+    def build_steps(self, boundary):
         boundary = np.asarray(boundary, dtype=float)
         if (boundary.ndim != 2 or boundary.shape[1] != 2 or len(boundary) < 4
                 or len(boundary) % 2 or not np.all(np.isfinite(boundary))):
@@ -50,7 +54,7 @@ class AngularSeparatorChart:
         # final Jacobians are checked again in the physical XY plane.
         spacing = self.spacing*min(1., scale/float(radius.max()))
         failures = []
-        from .separator_surfaces import PartitionedSeparatorChart
+        from .separator_surfaces import PartitionedSeparatorChart, _chart_steps
         partition_spacing=max(spacing, float(np.linalg.norm(np.roll(local,-1,axis=0)-local,axis=1).max())*(1.+1e-8))
         builders = (
             ('layered', LayeredQuadChart(self.patterns, spacing=spacing,
@@ -67,7 +71,7 @@ class AngularSeparatorChart:
             builders = (builders[2], *builders[:2])
         for label, builder in builders:
             try:
-                chart = builder.build(local)
+                chart = yield from _chart_steps(builder, local)
                 parameters = chart.mesh.xyz[:, :2]
                 r = scale-parameters[:, 1]
                 if r.min() <= 1e-6:
@@ -80,7 +84,7 @@ class AngularSeparatorChart:
                 quality = mesh.validate()
                 improvement = None
                 if quality['maximum_edge_ratio'] > 8.:
-                    mesh, improvement = FixedRimQuality(iterations=100,target_ratio=8.).improve(mesh)
+                    mesh, improvement = yield from FixedRimQuality(iterations=100,target_ratio=8.).improve_steps(mesh)
                     quality = mesh.validate()
                 if quality['maximum_edge_ratio'] > 8.:
                     raise ValueError('Mapped angular separator exceeds physical edge ratio 8')

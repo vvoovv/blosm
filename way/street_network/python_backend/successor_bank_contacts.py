@@ -12,7 +12,7 @@ from .model import End, Key
 from .source_bank_reconciliation import (
     CircularCornerWitness, NativeBankWitness, SourceBankDiscovery, visible_bank_stations)
 from .source_owned_connector_fillets import (
-    NativeCurbContact, OwnedConnectorWalk, PreparedOwnedConnectorFillet, _source_approach)
+    CLIPPED_CORNER_PAIR, NativeCurbContact, OwnedConnectorWalk, PreparedOwnedConnectorFillet, _source_approach)
 from .source_parent_chain_fillets import ParentChainUnavailable, offset_solution
 
 
@@ -25,13 +25,18 @@ class SuccessorBankFillet(PreparedOwnedConnectorFillet):
         return self.start
 
 
+def _requires_full_arc(record):
+    return isinstance(record,SuccessorBankFillet) or (
+        isinstance(record,PreparedOwnedConnectorFillet) and record.proposal.kind == CLIPPED_CORNER_PAIR)
+
+
 def validate_exposure(group):
     records = getattr(group.physical_layout,'source_owned_connector_fillets',())
-    if not any(isinstance(record,SuccessorBankFillet) for record in records):
+    if not any(_requires_full_arc(record) for record in records):
         return
     sources = {area.region.owner:area for area in group.footprints}
     for owner, source in sources.items():
-        if not isinstance(getattr(source.layout,'source_owned_connector_fillet',None),SuccessorBankFillet):
+        if not _requires_full_arc(getattr(source.layout,'source_owned_connector_fillet',None)):
             continue
         labels = sorted((rim_label(span,sources) for loop in group.loops for span in loop.spans
                          if span.owner == owner),key=lambda label:label.first)

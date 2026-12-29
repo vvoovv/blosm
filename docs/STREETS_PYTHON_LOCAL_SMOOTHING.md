@@ -1,5 +1,42 @@
 # Local smoothing of sparse street centerlines
 
+## Short jogs between long spans (dev151)
+
+An interpolating cubic on a long straight can drift sideways for tens of
+metres when a short adjacent segment rotates its end tangent. A pair of
+local rounds can also require more length than the short segment provides.
+In that case a previously certified curve could fall back to the full
+physical envelope. This was the cause of the bow in Beijing Street 209.
+
+The Smooth path now tries to shorten the influence of those tangents before
+accepting the wide fallback. The original cubic must already have passed the
+offset and physical distance checks. Fixed shared bends retain their own
+coupled construction. Exact mode and successful local rounds are unchanged.
+
+For half-width plus absolute offset $R$, try support lengths
+$h \in \{1.5R, 2R, 3R, 4R\}$ in order. For each chord $AB$ of length
+$L>2.5h$ and unit direction $d$, consider two interpolating knots $A+hd$ and
+$B-hd$. Add the knot on the side where the original unit tangent $t$ satisfies
+
+$$
+\frac{4L}{27}\lVert t-d\rVert > \varepsilon.
+$$
+
+The factor is the maximum of the cubic Hermite handle function $u(1-u)^2$.
+The new knot has tangent $d$. Every original control and its certified
+tangent remain in the curve. A span between two such knots is straight.
+Knots are evaluation data and never appear in the editable polyline.
+
+Each child cubic must pass the finite-segment Bézier distance test using its
+parent's preferred alignment allowance. The continuous curvature certificate
+must also prove $1.5R\max|\kappa|\le 1$. The first qualifying result uses
+the local sampling grid. When every trial fails, the original mandatory
+guards still apply. The road reports `anchored_tangent_cubics` and the
+chosen support length in `centerline_smoothing`.
+
+The [divided crossing notes](STREETS_DIVIDED_CROSSINGS.md) include the
+associated city measurements and instructions for reproducing the check.
+
 ## Alignment selection and physical clearance (dev78)
 
 The previous full-width envelope was suitable as a physical allowance for a

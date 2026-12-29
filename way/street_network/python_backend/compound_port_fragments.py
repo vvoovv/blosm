@@ -11,7 +11,12 @@ from .compounds import rim_label
 from .regions import BoundaryLoop
 
 
-def normalize(context,group):
+def normalize(context, group):
+    from .updates import drain_steps
+    return drain_steps(normalize_steps(context, group))
+
+
+def normalize_steps(context,group):
     """Keep every external profile; normalize only bounded internal fragments.
 
     Unchanged, large, externally owned or unproved cases return the original
@@ -62,6 +67,7 @@ def normalize(context,group):
     if not records:return group
     filtered=replace(group,loops=tuple(loops))
     try:
+        yield
         sampled=sampler.build(filtered)
         if CompoundPortPlanner.incomplete_ports(sampled):return group
         if len(sampled.loops)!=len(group.loops):return group
@@ -79,8 +85,8 @@ def normalize(context,group):
         from .conditions import BoundaryConditions
         layouts={owner:f.layout for owner,f in sources.items()}
         conditions=[BoundaryConditions().build(sampled,loop,layouts) for loop in sampled.loops]
-        from .source_strip_containment import certify
-        proof=certify(context,sampled,claimed)
+        from .source_strip_containment import certify_steps
+        proof=yield from certify_steps(context,sampled,claimed)
     except ValueError:return group
     from .intersections import JunctionLayout,Mouth,half_intervals
     from .model import Key

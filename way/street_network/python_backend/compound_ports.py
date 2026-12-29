@@ -8,7 +8,7 @@ to the original outgoing incidence, including strict/style override semantics.
 from dataclasses import dataclass, replace
 import math
 import numpy as np
-from .compounds import rim_label, sample_footprint
+from .compounds import rim_label, sample_footprint, incomplete_ports
 from .compound_coverage import CompoundSourceCoverage
 from .mesh import cross
 from .model import End, Key
@@ -67,41 +67,19 @@ class CompoundPortPlanner:
                     self.check_support(pending.section_ids, group.loops[0])
                     checked.add(token)
 
-    @staticmethod
-    def incomplete_ports(group):
-        """Inspect the same physical boundary that sampling will consume."""
-        sources = {p.region.owner: p for p in group.footprints}
-        for loop in group.loops:
-            labels = [rim_label(span, sources) for span in loop.spans]
-            for i, span in enumerate(loop.spans):
-                previous = loop.spans[i - 1]
-                if previous.owner != span.owner and (
-                        labels[i - 1].kind == 'mouth' or labels[i].kind == 'mouth'):
-                    return True
-            tokens = [(span.owner, label.index) if label.kind == 'mouth' else None
-                      for span, label in zip(loop.spans, labels)]
-            for i, token in enumerate(tokens):
-                if token is None or token == tokens[i - 1]:
-                    continue
-                last = i
-                for _ in range(len(tokens)):
-                    at = (last + 1) % len(tokens)
-                    if tokens[at] != token:
-                        break
-                    last = at
-                else:
-                    return True
-                if abs(labels[i].first - 1.) > 1e-8 or abs(labels[last].last) > 1e-8:
-                    return True
-        return False
+    incomplete_ports = staticmethod(incomplete_ports)
 
-    def incomplete_source_widths(self,group):
+    def incomplete_source_widths(self, group):
+        from .updates import drain_steps
+        return drain_steps(self.incomplete_source_width_steps(group))
+
+    def incomplete_source_width_steps(self,group):
         """A raw footprint union must contain its whole consumed source roads."""
         if group.physical_layout is not None or not getattr(group,'claims',()):
             return False
-        from .source_strip_containment import certify,SourceStripContainmentError
+        from .source_strip_containment import certify_steps,SourceStripContainmentError
         try:
-            certify(self.context,group,{claim.section_id for claim in group.claims})
+            yield from certify_steps(self.context,group,{claim.section_id for claim in group.claims})
         except SourceStripContainmentError:
             # This is a planning trigger, never a weakened geometric test.
             # The complete original incidence exterior is rebuilt and its
@@ -162,6 +140,10 @@ class CompoundPortPlanner:
         return replace(group, footprints=(footprint,), loops=loops, physical_layout=physical)
 
     def check_support(self, consumed, loop):
+        from .updates import drain_steps
+        return drain_steps(self.check_support_steps(consumed, loop))
+
+    def check_support_steps(self, consumed, loop):
         """Keep complete consumed centerlines strictly inside the new exterior.
 
         Bound the chord approximation of Smooth paths, then test every segment
@@ -175,8 +157,12 @@ class CompoundPortPlanner:
         x, y = loop.xy, np.roll(loop.xy, -1, axis=0)
         edge = y - x
         edge2 = np.sum(edge * edge, axis=1)
+        bounded = np.max(abs(x)) <= 1e6 and np.min(edge2) > 1e-16
+        pad = np.max(abs(edge), axis=1, keepdims=True) / 16.
+        lower, upper = np.minimum(x, y) - pad, np.maximum(x, y) + pad
         total = 0
         for sid in sorted(consumed):
+            yield
             path = self.context[Key('path', sid)]
             spacing = min(.5, settings.spacing)
             if not path.exact and path.curvature_bound > 1e-12:
@@ -196,14 +182,28 @@ class CompoundPortPlanner:
             if not np.all(inside & (boundary < 0)):
                 raise SourceContainmentError('Complete compound exterior does not retain its consumed centerline')
             for start in range(0, len(points) - 1, self.support_chunk):
+                yield
                 a = points[start:start + self.support_chunk]
                 b = points[start + 1:start + self.support_chunk + 1]
                 a = a[:len(b)]
                 d = b - a
-                offset = x[None] - a[:, None]
-                determinant = cross(d[:, None], edge[None])
-                valid = abs(determinant) > 1e-12 * np.linalg.norm(d, axis=1)[:, None] * np.sqrt(edge2)[None]
-                t = np.divide(cross(offset, edge[None]), determinant, out=np.zeros_like(determinant), where=valid)
+                # Padding only broadens the candidate set. The exact
+                # crossing and clearance predicates below stay unchanged.
+                if bounded and np.max(abs(points[start:start+len(b)+1])) <= 1e6 and np.min(np.sum(d*d, axis=1)) > 1e-16:
+                    band = clearance + 1e-6 + np.max(abs(d)) / 16.
+                    lo = np.minimum(a, b).min(0) - band
+                    hi = np.maximum(a, b).max(0) + band
+                    indices = np.flatnonzero((upper[:, 0] >= lo[0]) & (upper[:, 1] >= lo[1]) &
+                                             (lower[:, 0] <= hi[0]) & (lower[:, 1] <= hi[1]))
+                    if not len(indices):
+                        continue
+                    first, last, vec, length2 = x[indices], y[indices], edge[indices], edge2[indices]
+                else:
+                    first, last, vec, length2 = x, y, edge, edge2
+                offset = first[None] - a[:, None]
+                determinant = cross(d[:, None], vec[None])
+                valid = abs(determinant) > 1e-12 * np.linalg.norm(d, axis=1)[:, None] * np.sqrt(length2)[None]
+                t = np.divide(cross(offset, vec[None]), determinant, out=np.zeros_like(determinant), where=valid)
                 u = np.divide(cross(offset, d[:, None]), determinant, out=np.zeros_like(determinant), where=valid)
                 if np.any(valid & (t >= 0.) & (t <= 1.) & (u >= 0.) & (u <= 1.)):
                     raise SourceContainmentError('A consumed centerline exits its compound exterior')
@@ -211,11 +211,11 @@ class CompoundPortPlanner:
                 # an endpoint projected onto the other segment (also parallel).
                 distances = []
                 for p in (a, b):
-                    v = p[:, None] - x[None]
-                    f = np.clip(np.sum(v * edge[None], axis=2) / edge2[None], 0., 1.)
-                    distances.append(np.linalg.norm(v - f[..., None] * edge[None], axis=2))
+                    v = p[:, None] - first[None]
+                    f = np.clip(np.sum(v * vec[None], axis=2) / length2[None], 0., 1.)
+                    distances.append(np.linalg.norm(v - f[..., None] * vec[None], axis=2))
                 d2 = np.sum(d * d, axis=1)
-                for p in (x, y):
+                for p in (first, last):
                     v = p[None] - a[:, None]
                     f = np.clip(np.sum(v * d[:, None], axis=2) / d2[:, None], 0., 1.)
                     distances.append(np.linalg.norm(v - f[..., None] * d[:, None], axis=2))

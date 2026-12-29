@@ -10,6 +10,7 @@ import numpy as np
 from .model import Key
 from .mesh import Mesh
 from .surface_query import QuadHeightField
+from .updates import drain_steps
 from .profiles import memberships, ProfileProvider
 from .bundle_axis import AxialChartUnavailable
 
@@ -121,6 +122,9 @@ class OriginalBodyReference:
         return (Key('path', self.section_id), Key('profile', self.section_id))
 
     def inverse(self, points, *, max_cells=8192):
+        return drain_steps(self.inverse_steps(points, max_cells=max_cells))
+
+    def inverse_steps(self, points, *, max_cells=8192):
         """Invert only this finite original strip; no nearest-source choice."""
         points = np.asarray(points, float)
         if points.ndim != 2 or points.shape[1] != 2 or not np.isfinite(points).all():
@@ -133,7 +137,7 @@ class OriginalBodyReference:
         faces = np.array([(count+i, count+i+1, i+1, i) for i in range(count-1)], np.int32)
         query = QuadHeightField(Mesh(xyz, faces), datum=self.first, ceiling=self.last,
                                 max_cells=max_cells, tolerance=1e-10)
-        station = query.evaluate(points, default=-1.)
+        station = yield from query.evaluate_steps(points, default=-1.)
         accepted = station >= self.first
         ids = np.flatnonzero(accepted)
         proof = dict(original_section=self.section_id, interval=(self.first, self.last),
@@ -158,7 +162,9 @@ class OriginalBodyReference:
             valid = (f0 >= -1e-8) & (f1 <= 1e-8)
             accepted[ids[~valid]] = False
             ids, low, high = ids[valid], low[valid], high[valid]
-            for _ in range(56):
+            for iteration in range(56):
+                if iteration % 4 == 0:
+                    yield
                 middle = .5*(low+high)
                 center, tangent, _ = path.frame(middle)
                 positive = np.sum((points[ids]-center)*tangent, axis=1) > 0.
@@ -179,7 +185,10 @@ class OriginalBodyReference:
         return station, q, accepted, proof
 
     def values(self, points):
-        station, q, accepted, _ = self.inverse(points)
+        return drain_steps(self.values_steps(points))
+
+    def values_steps(self, points):
+        station, q, accepted, _ = yield from self.inverse_steps(points)
         if not accepted.all() or np.any(station < self.first) or np.any(station > self.last):
             raise SourceBodyUnavailable('Original body field would extrapolate its finite source range')
         return self.profile.datum+self.profile.value(q)

@@ -18,6 +18,67 @@ def distorted():
 
 
 class PythonQualityCorrectionTests(unittest.TestCase):
+    def test_moving_subset_matches_full_search_including_stalled_trials(self):
+        class Full(QuadShapeCorrection):
+            pass
+
+        pattern = PatternLibrary().grid(20, 20)
+        xy = np.rint(pattern.uv * 20.)
+        for x in (4, 10, 15):
+            xy[np.all(xy == (x, 10), axis=1), 0] += .955
+        mesh = Mesh(np.column_stack((xy, np.zeros(len(xy)))), pattern.quads)
+        guides = np.flatnonzero(np.all(abs(xy - (10, 10)) <= 2., axis=1))
+        for fixed, budget in ((None, 1), (None, 50), (guides, 50)):
+            expected, info = Full(max_iterations=budget).improve(mesh, fixed_vertices=fixed)
+            actual, report = QuadShapeCorrection(max_iterations=budget).improve(mesh, fixed_vertices=fixed)
+            self.assertGreater(info['line_search_evaluations'], 0)
+            self.assertEqual(info, report)
+            self.assertEqual(expected.xyz.tobytes(), actual.xyz.tobytes())
+
+    def test_local_fit_reproduces_global_loss_history_and_publication_coordinates(self):
+        class Full(QuadShapeCorrection):
+            @staticmethod
+            def _active_faces(faces, fixed):
+                return None
+
+        pattern = PatternLibrary().grid(20, 20)
+        points = np.rint(pattern.uv * 20)
+        movable = np.all(abs(points - (10, 10)) <= 1, axis=1)
+        fixed = np.flatnonzero(~movable)
+        # A nonzero static loss must participate in every trial and report.
+        points[np.all(points == (4, 4), axis=1), 0] += .87
+        points[np.all(points == (10, 10), axis=1), 0] += .956
+        mesh = Mesh(np.column_stack((points + (500., -320.), np.zeros(len(points)))), pattern.quads)
+        trial = QuadShapeCorrection(max_iterations=20)
+        self.assertIsNotNone(trial._active_faces(mesh.quads, ~movable))
+        expected, report = Full(max_iterations=20).improve(mesh, fixed_vertices=fixed)
+        actual, info = trial.improve(mesh, fixed_vertices=fixed)
+        self.assertGreater(info['accepted_steps'], 0)
+        self.assertEqual(info, report)
+        np.testing.assert_array_equal(actual.xyz, expected.xyz)
+        np.testing.assert_array_equal(actual.xyz[fixed], mesh.xyz[fixed])
+
+    def test_publication_rounding_repairs_only_interior_vertices(self):
+        from tested_python_streets.mesh import publication_coordinates
+        from tested_python_streets.quality_correction import correct_publication_rounding
+        from tested_python_streets.updates import drain_steps
+        pattern = PatternLibrary().grid(4, 4)
+        grid = np.rint(pattern.uv * 4)
+        center = np.flatnonzero(np.all(grid == (2, 2), axis=1)).item()
+        rim = np.any((grid == 0) | (grid == 4), axis=1)
+        xy = grid * .01 + (1560.00006, 2000.)
+        xy[center, 0] = 1560.00006 + .028324415
+        mesh = Mesh(np.column_stack((xy, np.zeros(len(xy)))), pattern.quads)
+        published = mesh.with_positions(publication_coordinates(mesh.xyz, 1., physical=True))
+        self.assertLess(mesh.validate()['maximum_edge_ratio'], 8.)
+        self.assertGreater(published.validate()['maximum_edge_ratio'], 8.)
+        fixed, physical, stored = drain_steps(correct_publication_rounding(mesh, published, 16))
+        for check in (physical, stored):
+            self.assertLessEqual(check['maximum_edge_ratio'], 8.)
+            self.assertGreaterEqual(check['minimum_corner_sine'], .03)
+        np.testing.assert_array_equal(fixed.xyz[rim], mesh.xyz[rim])
+        np.testing.assert_array_equal(fixed.quads, mesh.quads)
+
     def test_independent_vertex_steps_repair_dense_bands_without_moving_the_seam(self):
         from tested_python_streets.local_quad_grading import grade_dense_steps
         from tested_python_streets.updates import drain_steps

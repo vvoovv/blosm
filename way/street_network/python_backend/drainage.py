@@ -29,29 +29,62 @@ class BoundaryDrainage:
         if len(mesh.quads) > self.max_cells or estimated > self.memory_bytes:
             raise ValueError('Drainage exceeds its mesh/memory budget')
         mesh.validate()
-        faces = mesh.quads
-        edges = np.sort(np.stack((faces, np.roll(faces, -1, axis=1)), axis=-1).reshape(-1, 2), axis=1)
-        edges = np.unique(edges, axis=0)
-        source, target = np.r_[edges[:, 0], edges[:, 1]], np.r_[edges[:, 1], edges[:, 0]]
-        order = np.lexsort((target, source))
-        target = target[order]
-        offsets = np.r_[0, np.cumsum(np.bincount(source, minlength=len(mesh.xyz)))]
+        n = len(mesh.xyz)
+        if n*n-1 > np.iinfo(np.int64).max:
+            raise ValueError('Drainage adjacency exceeds the index range')
+        # Sorting packed directed sides gives the original (source, target)
+        # order without a structured unique and a second lexicographic sort.
+        first = mesh.quads.ravel().astype(np.int64, copy=False)
+        last = mesh.quads[:, [1, 2, 3, 0]].ravel().astype(np.int64, copy=False)
+        codes = np.unique(np.r_[first*n + last, last*n + first])
+        source, target = np.divmod(codes, n)
+        offsets = np.r_[0, np.cumsum(np.bincount(source, minlength=n))]
         return offsets, target, estimated
+
+    @staticmethod
+    def _outlet_frontier(original, visited, offsets, target):
+        """Certify strictly downhill paths, leaving plateaus for the heap."""
+        degree = np.diff(offsets)
+        if len(original) <= 300 or not degree.all():
+            return np.flatnonzero(visited)
+        ids = np.arange(len(original))
+        source = np.repeat(ids, degree)
+        best = np.minimum.reduceat(original[target], offsets[:-1])
+        downhill = (best < original) & ~visited
+        # Select the first minimum in the sorted neighbor list.
+        choices = np.where(original[target] == best[source], target, len(ids))
+        parent = np.where(downhill, np.minimum.reduceat(choices, offsets[:-1]), ids)
+        del choices, source
+        for _ in range(len(original).bit_length()):
+            following = parent[parent]
+            if np.array_equal(following, parent):
+                break
+            parent = following
+        # A path to an outlet with no rise attains the lowest possible
+        # spill. Any path out of the remaining graph crosses this frontier.
+        visited |= visited[parent]
+        adjacent = np.logical_or.reduceat(~visited[target], offsets[:-1])
+        return np.flatnonzero(visited & adjacent)
 
     @staticmethod
     def _spill(original, fixed, offsets, target):
         heights = original.copy()
-        visited = fixed.copy()
-        heap = [(float(heights[i]), int(i)) for i in np.flatnonzero(fixed)]
+        visited = np.asarray(fixed).copy()
+        frontier = BoundaryDrainage._outlet_frontier(original, visited, offsets, target)
+        heap = [(float(heights[i]), int(i)) for i in frontier]
         heapq.heapify(heap)
+        # Native views avoid NumPy scalar dispatch and a Python object per edge.
+        neighbors = memoryview(target)
+        rows = memoryview(offsets)
+        seen = memoryview(visited)
         while heap:
             height, first = heapq.heappop(heap)
-            for last in target[offsets[first]:offsets[first + 1]]:
-                if visited[last]:
+            for last in neighbors[rows[first]:rows[first + 1]]:
+                if seen[last]:
                     continue
-                visited[last] = True
+                seen[last] = True
                 heights[last] = max(float(heights[last]), height)
-                heapq.heappush(heap, (float(heights[last]), int(last)))
+                heapq.heappush(heap, (float(heights[last]), last))
         if not np.all(visited):
             raise ValueError('A pavement component has no fixed drainage outlet')
         return heights

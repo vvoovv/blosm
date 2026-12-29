@@ -6,13 +6,53 @@ other supplied circle and all original carriageway geometry stay authoritative.
 """
 import math
 import numpy as np
-from .compound_root_envelopes import _search_steps
+from .compound_root_envelopes import _ProjectionMemo, _search_steps
 from .corner_patch import corner_patch,_stations
 from .corner_source_support import _canonical_root_stations
 from .intersections import IntersectionProvider,ApproachExtentError
 from .model import End,Key
 from .regions import BoundaryIncidenceError,Region,RegionUnion,signed_area
 from .mesh import cross
+
+
+def _missing_curb(source, group, intervals):
+    """Prove that even the upper bound on exposed curb length is too small."""
+    from .region_rows import classify_rows
+    ids, fractions = intervals
+    if (group.epsilon != 1e-7 or len(ids) > 40000 or np.max(abs(group.bounds)) > 1e6
+            or len(source.segments) != len(source.region.xy)):
+        return False
+    owner = next((i for i, region in enumerate(group.regions) if region is source.region), None)
+    if owner is None:
+        return False
+    widths = np.array([abs(s.last - s.first) if s.kind == 'curb' else 0.
+                       for s in source.segments])
+    if not abs(widths.sum() - 1.) < 1e-10:
+        return False
+    lo, hi = np.searchsorted(ids, group.offsets[owner:owner+2])
+    weights = widths[ids[lo:hi] - group.offsets[owner]] * (fractions[lo:hi, 1] - fractions[lo:hi, 0])
+    # Disjoint intervals sum to at most one. Losing even one of these
+    # exceeds the audit's 1e-8 allowance, including accumulation error.
+    rows = lo + np.flatnonzero(weights >= 1e-6)
+    if not len(rows):
+        return False
+    rows = rows[np.linspace(0, len(rows)-1, min(len(rows), 24), dtype=int)]
+    edges = ids[rows]
+    middle = group.a[edges] + fractions[rows].mean(axis=1)[:, None] * group.edge[edges]
+    # Require the same interval inside the same other owner at both
+    # tolerances. An uncertain classification always takes the full audit.
+    lost = None
+    for epsilon in (1e-5, group.epsilon):
+        result = classify_rows(middle, group.a, group.b, epsilon, owners=group.owner,
+                               sources=group.owner[edges], bounds=group.bounds)
+        if result is None:
+            return False
+        inside, boundary = result
+        hidden = inside & (boundary < 0)
+        lost = hidden if lost is None else lost & hidden
+        if not lost.any():
+            return False
+    return True
 
 
 def _prepare_steps(owner,donor,settings,*,site,original_approaches,support_corners,required_roots,
@@ -76,6 +116,9 @@ def _prepare_steps(owner,donor,settings,*,site,original_approaches,support_corne
         support_regions.append(corner_patch(Key('cyclic_root_support_corner',i),c,
             settings.spacing,settings.curve_tolerance).region)
 
+    # One entry per unchanged original approach, local to this search.
+    # Different envelopes often use exactly the same contact stations.
+    strips = {}
     def audit(candidate,source,settings,*,include_source_regions=False):
         regions=[source.region,*support_regions];caps=[]
         if include_source_regions:
@@ -87,16 +130,27 @@ def _prepare_steps(owner,donor,settings,*,site,original_approaches,support_corne
         for i,a in enumerate(originals):
             fixed=contacts[End(a.source.id,a.end)]
             extent=min(a.length,max(2.*a.width,max(fixed,default=0.)+.25))
+            key = extent, tuple(fixed)
+            cached = strips.get(i)
+            if cached is not None and cached[0] == key:
+                caps.append(cached[1])
+                regions.append(cached[2])
+                continue
             at=_stations(a,extent,min(.5,settings.spacing),settings.curve_tolerance,8192)
             for s in fixed:at=_canonical_root_stations(at,extent,s)
             xy=np.vstack((a.point(at,.5*a.width),a.point(at,-.5*a.width)[::-1]))
             caps.append(xy[[-1,0]])
             if signed_area(xy)<0.:xy=xy[::-1]
             regions.append(Region(Key('cyclic_root_support_strip',i),xy))
+            strips[i] = key, caps[-1], regions[-1]
         exposed=0.
         union=RegionUnion(max_segments=20000) if include_source_regions else RegionUnion()
         try:
-            loops=yield from union.build_steps(regions)
+            loops = yield from union._build_steps(
+                regions, lambda group, intervals: _missing_curb(source, group, intervals),
+                probe_region=source.region)
+            if loops is None:
+                return False
         except BoundaryIncidenceError:
             # The candidate touches another operand at one point. Reject this
             # trial and let the bounded search test its remaining envelopes.
@@ -113,8 +167,9 @@ def _prepare_steps(owner,donor,settings,*,site,original_approaches,support_corne
                 low=np.maximum(0.,np.minimum(t,np.roll(t,-1)))
                 high=np.minimum(1.,np.maximum(t,np.roll(t,-1)))
                 if np.any(close&np.roll(close,-1)&((high-low)*length>1e-7)):return False
+            if loop.hole:continue
             for span in loop.spans:
-                if loop.hole or span.owner!=source.region.owner:continue
+                if span.owner!=source.region.owner:continue
                 label=source.segments[span.segment]
                 if label.kind=='curb':exposed+=abs((label.last-label.first)*(span.last-span.first))
         # Keeping the complete new curve exposed also prevents an accidental
@@ -155,6 +210,9 @@ def _prepare_steps(owner,donor,settings,*,site,original_approaches,support_corne
         families.append((None,None))
         from .corner_radii import CornerRadiusPolicy
         trials=[];radii=CornerRadiusPolicy.contact_candidates(donor.first,donor.second,preferred,'STYLE')
+        # The same audit closure and exact operands apply to every family.
+        # A crest can supply candidate-dependent regions, so always redo it.
+        memo = _ProjectionMemo() if crest is None else None
         for radius in radii:
             for anchor,held_station in families:
                 initial=list(stations)
@@ -163,7 +221,8 @@ def _prepare_steps(owner,donor,settings,*,site,original_approaches,support_corne
                     result=yield from _search_steps(owner,donor,settings,initial,anchor=anchor,
                         root_audit_steps=lambda c,s,st:audit(c,s,st,include_source_regions=True),
                         admission='EXPOSED_CYCLIC_ORIGINAL_ZERO_HEIGHT_ROOT',support_width=support_width,
-                        minimum_radius=radius,root_points=root_points,outward_limit=limit)
+                        minimum_radius=radius,root_points=root_points,outward_limit=limit,
+                        projection_memo=memo)
                 except (ContinuationReachError,ApproachExtentError) as failure:
                     trials.append(dict(minimum_radius=radius,held_end=anchor,
                         held_station=held_station,failure=str(failure)))

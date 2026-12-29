@@ -133,10 +133,127 @@ def _influence(context, group, originals, representations, work):
     return drain_steps(_influence_steps(context, group, originals, representations, work))
 
 
-def _influence_steps(context, group, originals, representations, work):
+def _cell_contacts(cells, polygon, clearance):
+    """Classify a batch of convex strip cells against one arbitrary source.
+
+    Return +1 for a contact, -1 for separation, 0 to use continuous
+    segment and capsule tests. Every foreign edge must be excluded before
+    an outside vertex can establish separation of the whole cell.
+    """
+    result = np.zeros(len(cells), np.int8)
+    if not len(cells):
+        return result
+    scale = max(1., float(np.max(abs(polygon))), float(np.max(abs(cells))))
+    margin = max(1.e-7, 1024.*np.finfo(float).eps*scale)
+    if margin*4 >= clearance:
+        return result
+    # A vertex strictly inside the polygon fails the original endpoint
+    # check. A vertex well inside the clearance band hits a finite capsule.
+    inside, near = _classify(cells.reshape(-1, 2), polygon, .5*clearance)
+    hit = (inside | (near >= 0)).reshape(-1, 4).any(axis=1)
+    result[hit] = 1
+    pending = np.flatnonzero(~hit)
+    if not len(pending):
+        return result
+    q = cells[pending]
+    edges = np.roll(q, -1, axis=1)-q
+    sign = np.sign(cross(edges[:, 0], edges[:, 1]))
+    distance = sign[:, None, None] * cross(edges[:, :, None], polygon-q[:, :, None])
+    distance /= np.linalg.norm(edges, axis=2)[:, :, None]
+    # The polygon may be enclosed by the cell even if no vertex of the
+    # cell is inside it. A strict interior vertex certifies that case.
+    enclosed = (distance > margin).all(axis=1).any(axis=1)
+    far = distance < -(clearance+margin)
+    # A segment whose endpoints lie beyond the same support line is
+    # outside the entire expanded cell. Different segments may use
+    # different support lines. Uncertain pairs retain the scalar test.
+    separate = (far & np.roll(far, -1, axis=2)).any(axis=1).all(axis=1)
+    result[pending[separate]] = -1
+    result[pending[enclosed]] = 1
+    return result
+
+
+def _contact_block_steps(block, foreign, first, last, work, clearance):
     from .source_mouth_clearance import _positive_overlap
     from .finite_containment import separated_segment
+    edges = np.roll(block, -1, axis=1)-block
+    turns = cross(edges, np.roll(edges, -1, axis=1))
+    if not (np.all(turns > 1e-12, axis=1) | np.all(turns < -1e-12, axis=1)).all():
+        raise SourceBodyUnavailable('Source-body influence needs unfolded original finite source cells')
+    nearby = (np.all(block.max(axis=1)[:, None]+clearance >= first, axis=2)
+              & np.all(block.min(axis=1)[:, None]-clearance <= last, axis=2))
+    work.charge('pairs', int(np.count_nonzero(nearby)))
+    results = np.zeros_like(nearby)
+    # Group by foreign polygon to classify many cells with one ray test.
+    # Return contacts in the original cell/owner order, including all hits.
+    for index, j in enumerate(np.flatnonzero(nearby.any(axis=0))):
+        if index and index % 8 == 0:
+            yield
+        indices = np.flatnonzero(nearby[:, j])
+        polygon = foreign[j].region.xy
+        batch = max(1, 32768//(4*len(polygon)))
+        for base in range(0, len(indices), batch):
+            if base:
+                yield
+            part = indices[base:base+batch]
+            states = _cell_contacts(block[part], polygon, clearance)
+            results[part, j] = states > 0
+            for pending, i in enumerate(part[states == 0]):
+                if pending and pending % 8 == 0:
+                    yield
+                cell = block[i]
+                results[i, j] = (_positive_overlap(cell, polygon, tolerance=1e-7)
+                    or not all(separated_segment(a, b, polygon, clearance=clearance)
+                               for a, b in zip(cell, np.roll(cell, -1, axis=0))))
+    return np.nonzero(results)
+
+
+class ContactCache:
+    """Share only cell/polygon incidence within one chart build.
+
+    The caller recomputes road samples, foreign membership and bounds. An
+    identical ordered set of XY operands and clearance suffices for this
+    predicate. Reports and station intervals always use current references.
+    """
+    maximum_bytes = 1024 * 1024
+
+    def __init__(self):
+        self.polygons = None
+        self.blocks = {}
+        self.used = 0
+
+    def bind(self, sources):
+        if (len(sources) > 256 or sum(s.region.xy.nbytes for s in sources) > self.maximum_bytes // 2
+                or any(s.region.xy.dtype != np.float64 or s.region.xy.ndim != 2 or
+                       s.region.xy.shape[1] != 2 for s in sources)):
+            return False
+        polygons = tuple(s.region.xy.tobytes() for s in sources)
+        if self.polygons != polygons:
+            self.blocks.clear()
+            self.polygons = polygons
+            self.used = sum(len(p) + 64 for p in polygons)
+        return True
+
+    def classify_steps(self, block, indices, foreign, first, last, work, clearance):
+        key = indices, block.shape, block.tobytes(), clearance
+        if key in self.blocks:
+            pairs, result = self.blocks[key]
+            work.charge('pairs', pairs)
+            return result
+        before = work.used['pairs']
+        result = yield from _contact_block_steps(block, foreign, first, last, work, clearance)
+        size = 1024 + 8*len(indices) + block.nbytes + sum(a.nbytes for a in result)
+        if self.used + size <= self.maximum_bytes:
+            self.blocks[key] = work.used['pairs'] - before, result
+            self.used += size
+        return result
+
+
+def _influence_steps(context, group, originals, representations, work, *, contact_cache=None):
     contacts = _contact_bounds(context, group.area_footprints, originals)
+    sources = group.area_footprints
+    if contact_cache is not None and not contact_cache.bind(sources):
+        contact_cache = None
     core, reports = {}, []
     for source in originals:
         same = {source.section_id}
@@ -150,8 +267,9 @@ def _influence_steps(context, group, originals, representations, work):
                 # an actual opposite original body is paired, never a nearby
                 # road or every path sharing this Bundle key.
                 same |= {v.section_id for v in bundle.members[1-roles[0]].path}
-        foreign = [s for s in group.area_footprints
-                   if not representations[s.region.owner] or not representations[s.region.owner] <= same]
+        indices = tuple(i for i, s in enumerate(sources)
+                        if not representations[s.region.owner] or not representations[s.region.owner] <= same)
+        foreign = [sources[i] for i in indices]
         first = np.array([s.region.xy.min(0) for s in foreign]).reshape(-1, 2)
         last = np.array([s.region.xy.max(0) for s in foreign]).reshape(-1, 2)
         at, path = source.stations, source.path
@@ -161,25 +279,22 @@ def _influence_steps(context, group, originals, representations, work):
         bad = np.zeros(len(at)-1, bool)
         witnesses = []
         clearance = 2.*work.limits.source_tolerance+1e-7
-        for i in range(len(bad)):
-            if i % 8 == 0:
-                yield
-            cell = np.array((right[i], right[i+1], left[i+1], left[i]))
-            edge = np.roll(cell, -1, axis=0)-cell
-            turns = cross(edge, np.roll(edge, -1, axis=0))
-            if not (np.all(turns > 1e-12) or np.all(turns < -1e-12)):
-                raise SourceBodyUnavailable('Source-body influence needs unfolded original finite source cells')
-            nearby = np.flatnonzero(np.all(cell.max(0)+clearance >= first, axis=1)
-                                     & np.all(cell.min(0)-clearance <= last, axis=1))
-            for j in nearby:
-                work.charge('pairs', 1)
-                polygon = foreign[j].region.xy
-                if (_positive_overlap(cell, polygon, tolerance=1e-7)
-                        or not all(separated_segment(a, b, polygon, clearance=clearance)
-                                   for a, b in zip(cell, np.roll(cell, -1, axis=0)))):
-                    bad[i] = True
-                    witnesses.append(dict(interval=(float(at[i]), float(at[i+1])),
-                                          owner=foreign[j].region.owner.text()))
+        # Amortize polygon setup while bounding the cell/owner scratch
+        # matrix. Each polygon still has its own point/edge batch limit.
+        batch = max(1, min(96, 32768 // max(1, len(foreign))))
+        for start in range(0, len(bad), batch):
+            yield
+            r, l = right[start:start+batch+1], left[start:start+batch+1]
+            block = np.stack((r[:-1], r[1:], l[1:], l[:-1]), axis=1)
+            if contact_cache is None or block.dtype != np.float64:
+                rows, owners = yield from _contact_block_steps(block, foreign, first, last, work, clearance)
+            else:
+                rows, owners = yield from contact_cache.classify_steps(
+                    block, indices, foreign, first, last, work, clearance)
+            for i, j in zip(start+rows, owners):
+                bad[i] = True
+                witnesses.append(dict(interval=(float(at[i]), float(at[i+1])),
+                                      owner=foreign[j].region.owner.text()))
         ranges, begin = [], None
         for i in range(len(bad)+1):
             free = i < len(bad) and not bad[i]
@@ -237,14 +352,15 @@ def prepare(context, group, physical_mesh, boundary_refs, *, limits=None, requir
         limits=limits, require_complete=require_complete))
 
 
-def prepare_steps(context, group, physical_mesh, boundary_refs, *, limits=None, require_complete=True):
+def prepare_steps(context, group, physical_mesh, boundary_refs, *, limits=None, require_complete=True,
+                  proof_cache=None, contact_cache=None):
     """Return height-only seeds/rows; never run or register a global solver.
 
     A typed unsupported paired scope is fatal by default. Review callers may
     set require_complete=False to inspect supported rows plus explicit failures;
     that report never qualifies the complete source-body policy.
     """
-    from .source_strip_containment import certify_intervals_steps
+    from .source_strip_containment import certify_intervals_steps, StripProofCache
     from .bundle_axis import AxialChartUnavailable
     limits = BodyGuideLimits() if limits is None else limits
     if not isinstance(limits, BodyGuideLimits) or type(require_complete) is not bool:
@@ -269,15 +385,18 @@ def prepare_steps(context, group, physical_mesh, boundary_refs, *, limits=None, 
     ranges = {}
     for source in originals:
         ranges.setdefault(source.section_id, []).append((source.first, source.last))
+    if proof_cache is None:
+        proof_cache = StripProofCache()
     before = yield from certify_intervals_steps(context, group, ranges, maximum_error=limits.maximum_source_error,
-                                maximum_cells=limits.maximum_cells)
+                                maximum_cells=limits.maximum_cells, proof_cache=proof_cache)
     sources = group.area_footprints
     if sum(len(s.region.xy) for s in sources) > limits.maximum_polygon_vertices:
         raise SourceBodyUnavailable('Source-body area operand vertex budget exhausted')
     representations = {s.region.owner: _represented(context, s) for s in sources}
     if len(representations) != len(sources):
         raise ValueError('Source-body area operands require unique explicit owners')
-    core, influence = yield from _influence_steps(context, group, originals, representations, work)
+    core, influence = yield from _influence_steps(context, group, originals, representations, work,
+                                                 contact_cache=contact_cache)
     masks = {}
     def available(source_ids):
         token = frozenset(source_ids)
@@ -321,7 +440,7 @@ def prepare_steps(context, group, physical_mesh, boundary_refs, *, limits=None, 
         if not len(nodes):
             return None
         work.charge('classification_work', len(nodes)*(len(source.stations)-1))
-        station, q, valid, proof = source.inverse(mesh.xyz[nodes, :2], max_cells=limits.maximum_cells)
+        station, q, valid, proof = yield from source.inverse_steps(mesh.xyz[nodes, :2], max_cells=limits.maximum_cells)
         valid &= np.isfinite(q) & (abs(q) < 1.-1e-8)
         nodes, station, q = nodes[valid], station[valid], q[valid]
         hard = _core_mask(station, core[source])
@@ -333,7 +452,7 @@ def prepare_steps(context, group, physical_mesh, boundary_refs, *, limits=None, 
         if source.profile.half or not core[source]:
             continue
         yield
-        values = original_nodes(source)
+        values = yield from original_nodes(source)
         if values is not None:
             nodes, heights, weights, hard, proof = values
             add(nodes, heights, weights, hard, dict(kind='original_full', section=source.section_id))
@@ -347,6 +466,14 @@ def prepare_steps(context, group, physical_mesh, boundary_refs, *, limits=None, 
         try:
             frame, frame_proof = declared_frame(context, bundle)
         except AxialChartUnavailable as error:
+            from .disjoint_body_bundle import separated_body_proof
+            yield
+            separation = separated_body_proof(context, bundle, owned)
+            if separation is not None:
+                reports.append(dict(kind='disjoint_original_bundle_bodies', bundle=bundle.id,
+                                    sections=separation['sections'], separation=separation))
+                dependencies.add(bundle.key)
+                continue
             failure = SourceBodyUnavailable(str(error), scope=dict(bundle=bundle.id, kind='paired_coordinates'))
             if require_complete:
                 raise failure from error
@@ -398,7 +525,7 @@ def prepare_steps(context, group, physical_mesh, boundary_refs, *, limits=None, 
         if not source.profile.half or not core[source]:
             continue
         yield
-        values = original_nodes(source, remaining=True)
+        values = yield from original_nodes(source, remaining=True)
         if values is not None:
             nodes, heights, weights, hard, proof = values
             add(nodes, heights, weights, hard, dict(kind='unique_original_half', section=source.section_id),
@@ -426,7 +553,7 @@ def prepare_steps(context, group, physical_mesh, boundary_refs, *, limits=None, 
         constraints = HeightSlabs(vertices, coefficients, np.zeros(len(nodes)))
     seed = mesh.with_positions(xyz)
     after = yield from certify_intervals_steps(context, group, ranges, maximum_error=limits.maximum_source_error,
-                               maximum_cells=limits.maximum_cells)
+                               maximum_cells=limits.maximum_cells, proof_cache=proof_cache)
     if before != after:
         raise ValueError('Source-body preparation changed its complete original width proof')
     ledger = dict(policy=SOURCE_BODY_HEIGHT_POLICY, opt_in=True, runtime_registered=False,

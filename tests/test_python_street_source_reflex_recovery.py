@@ -17,7 +17,7 @@ from tested_python_streets.updates import BuildContext
 class SourceReflexRecoveryTests(unittest.TestCase):
     def test_complete_compound_keeps_source_widths_and_existing_successes_first(self):
         network=fixture();engine=PythonMeshBackend(network.settings)
-        with patch('tested_python_streets.compound_chart_recovery.recover_source_reflex') as late:
+        with patch('tested_python_streets.compound_chart_recovery.recover_source_reflex_steps') as late:
             prepared=engine.prepare(network)
         late.assert_not_called()
         group=prepared.products[PLAN].groups[0]

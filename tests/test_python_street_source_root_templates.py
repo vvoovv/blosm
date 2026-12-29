@@ -64,7 +64,7 @@ def fixture(reverse=False,angle=0.,shift=(0.,0.)):
     def stop(*args,**kwargs):
         captured['group']=kwargs['source_group'];raise Captured()
     try:
-        with mock.patch.object(cycle_root_support,'prepare_required',stop):
+        with mock.patch.object(cycle_root_support,'prepare_required_steps',stop):
             compound_cycles.source_cycle_group(planner,(site.key,),set(),set(),{},set(),retry_dimensional=(pair,))
     except Captured:pass
     pre=captured['group']

@@ -45,6 +45,29 @@ def refined_cross():
 
 
 class PythonDrainageTests(unittest.TestCase):
+    def test_ordinary_island_fill_only_replaces_trapped_heights_and_query(self):
+        from tested_python_streets.compound_surfaces import CompoundSurfaceBuilder
+        from tested_python_streets.surface_query import QuadHeightField
+        from tested_python_streets.updates import drain_steps
+        mesh, fixed, inside = basin()
+        mesh.xyz[:, 2] *= .1
+        original = mesh.xyz.copy()
+        field = QuadHeightField(mesh, datum=0., ceiling=.08)
+        builder = CompoundSurfaceBuilder(PatternLibrary(), source_heights=True)
+        def correct(m, f):
+            return drain_steps(builder._drain_island_steps(m, f, np.flatnonzero(fixed),
+                                                         fixed, (), .1, 100))
+        repaired, query, report = correct(mesh, field)
+        self.assertEqual(report['raised_vertices'], 9)
+        np.testing.assert_array_equal(mesh.xyz, original)
+        np.testing.assert_array_equal(repaired.xyz[~inside], original[~inside])
+        np.testing.assert_array_equal(repaired.xyz[:, :2], original[:, :2])
+        np.testing.assert_allclose(query(original[inside, :2]), .04)
+        same, unchanged, second = correct(repaired, query)
+        self.assertIs(same, repaired)
+        self.assertIs(unchanged, query)
+        self.assertEqual(second['maximum_fill'], 0.)
+
     def test_basin_at_a_prescribed_crown_can_drain_across_a_free_saddle(self):
         mesh, fixed, inside = basin()
         protected = fixed | inside

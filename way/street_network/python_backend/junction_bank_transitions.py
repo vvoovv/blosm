@@ -1,4 +1,4 @@
-"""Finite height transitions on proven original inner banks inside a junction.
+"""Finite height and crossfall transitions on proven original junction banks.
 
 This opt-in condition policy changes no physical geometry, radius, source End,
 profile plane or ownership. Original source coordinates, cyclic incidence and
@@ -37,9 +37,10 @@ class OriginalJunctionBankDomain:
     far_junction: object = None
     opposite_station: float | None = None
     far_contact_owner: object = None
+    terminal_contact: float | None = None
 
     @classmethod
-    def build(cls, resolver, junction, approach, side):
+    def build(cls, resolver, junction, approach, side, *, terminal=False):
         from .intersections import Approach
         from .paths import Path
         from .routes import Route
@@ -71,7 +72,7 @@ class OriginalJunctionBankDomain:
                 or approach.width != native.section.width
                 or hasattr(approach.path, 'mouth_piece') or getattr(approach, 'absorbed_sites', ())):
             raise JunctionBankTransitionUnavailable('Inner-bank transition changed native dimensions or profile')
-        mouths, contacts = [], []
+        mouths, contacts, same_side = [], [], []
         for source in resolver.sources.values():
             layout = source.layout
             for candidate, station in zip(getattr(layout, 'approaches', ()),
@@ -88,13 +89,18 @@ class OriginalJunctionBankDomain:
                     continue
                 for candidate, station, bank in ((corner.first, corner.stations[0], -1),
                                                   (corner.second, corner.stations[1], 1)):
-                    if (bank == -side and station > 0. and type(candidate) is Approach
+                    if ((station > 0. or terminal) and type(candidate) is Approach
                             and candidate.source.id == endpoint.section_id
                             and candidate.end == endpoint.end and same_source(candidate, approach)):
                         other = corner.second if bank == -1 else corner.first
                         if End(other.source.id, other.end) not in node.ends:
                             continue
-                        contacts.append((float(station), source.region.owner))
+                        (contacts if bank == -side else same_side).append(
+                            (float(station), source.region.owner))
+        if terminal:
+            from .terminal_bank_policy import terminal_domain
+            return terminal_domain(cls, resolver, junction, approach, side, native,
+                                   forward, mouths, contacts, same_side)
         if not mouths or not contacts or max(mouths)-min(mouths) > 1e-8:
             raise JunctionBankTransitionUnavailable('Inner bank needs its actual fixed mouth and opposite-bank contact')
         contact, owner = min(contacts, key=lambda row: (row[0], row[1]))
@@ -250,7 +256,7 @@ def _generated(rule):
     return False
 
 
-def _bank_span(resolver, span, label, rule, junction):
+def _bank_span(resolver, span, label, rule, junction, terminal_domain=None):
     from .source_curb_conditions import _NativeCoordinateRule, _OffsetRule
     from .source_curb_coordinates import CurbCoordinates
     curve = resolver.sources[span.owner].layout.boundaries[label.index]
@@ -281,7 +287,12 @@ def _bank_span(resolver, span, label, rule, junction):
                        curve.stations, coordinates.stations)
         knots = curve.stations/curve.length
         compulsory = tuple(bool(np.any(abs(knots-t) <= 1e-12)) for t in (label.first, label.last))
-    domain = OriginalJunctionBankDomain.build(resolver, junction, approach, side)
+    if terminal_domain is None:
+        domain = OriginalJunctionBankDomain.build(resolver, junction, approach, side)
+    else:
+        domain = terminal_domain
+        if side != domain.side or not same_source(approach, domain.approach):
+            raise JunctionBankTransitionUnavailable('Terminal bank changed original source')
     if min(at) < 0. or max(at) > domain.maximum_station:
         raise JunctionBankTransitionUnavailable('Inner bank interval crosses its actual original influence boundary')
     z, gradient = rule.sample(np.array((0., 1.)))
@@ -355,7 +366,95 @@ def _claimed_bank_span(resolver, span, rule, junction, path):
     return domain, at, compulsory
 
 
-def reconcile(resolver, spans, points, closed, *, original=None, before=None, after=None,
+def _outer_run(discovery, spans, raw, join, bank, direction, cache):
+    """Keep a native anchor on each side and stay inside half a road width."""
+    from .source_bank_reconciliation import NativeBankWitness
+    from .source_curb_conditions import _NativeCoordinateRule
+    path = bank.path
+    root = bank.origins[0].endpoint.end*path.length
+    station = root
+    index = join-1 if direction < 0 else join
+    selected = []
+    for _ in range(len(spans)):
+        index %= len(spans)
+        edge, rule = spans[index], raw[index]
+        if (edge.owner != bank.owner or not isinstance(rule, _NativeCoordinateRule)
+                or any(record[2] is not path or record[6] != bank.side for record in rule.records)):
+            break
+        near = discovery.describe(edge, direction < 0, cache)
+        far = discovery.describe(edge, direction > 0, cache)
+        if (not all(isinstance(v, NativeBankWitness) and discovery.same_bank(v, bank) for v in (near, far))
+                or abs(near.station-station) > 1e-8
+                or direction*bank.side*(far.station-station) <= 0.):
+            break
+        if abs(far.station-root) > .5*path.section.width:
+            break
+        selected.append((index, far.station))
+        station = far.station
+        index += direction
+    # Reserve the last proven span even if the run ends at a clipped corner,
+    # a mouth, an identity change or another transition.
+    if len(selected) < 2:
+        return None
+    selected.pop()
+    return [i for i, _ in selected], tuple(sorted((root, selected[-1][1])))
+
+
+def _straight_crossfalls(resolver, spans, points, raw, used, reports):
+    """A straight outer rim can join a full crown to a half crown at datum.
+
+    The existing quintic curb interpolation then changes only the inward
+    slope. Both owned intervals must subsequently pass certify_body_domains.
+    """
+    from .source_bank_reconciliation import NativeBankWitness, SourceBankDiscovery
+    from .source_curb_conditions import _NativeCoordinateRule
+    group = resolver.group
+    if (getattr(group.physical_layout, 'source_cycle_full_width_proof', None) is None
+            or not any(loop.spans is spans and not loop.hole for loop in group.loops)):
+        return set()
+    scan, cache, chosen = None, {}, set()
+    for i, span in enumerate(spans):
+        if (span.owner == spans[i-1].owner or span.owner.kind != 'cycle_port'
+                or spans[i-1].owner.kind != 'cycle_port'
+                or not isinstance(raw[i-1], _NativeCoordinateRule)
+                or not isinstance(raw[i], _NativeCoordinateRule)):
+            continue
+        if scan is None:
+            scan = SourceBankDiscovery(resolver.context, group)
+        a, b = scan.describe(spans[i-1], True, cache), scan.describe(span, False, cache)
+        if not isinstance(a, NativeBankWitness) or not isinstance(b, NativeBankWitness):
+            continue
+        site = scan.straight_profile_site(a, b, points[i])
+        if site is None:
+            continue
+        runs = [_outer_run(scan, spans, raw, i, bank, direction, cache)
+                for bank, direction in ((a, -1), (b, 1))]
+        if any(run is None for run in runs):
+            continue
+        left, right = runs[0][0], runs[1][0]
+        ids = left[::-1] + right
+        before, after = (ids[0]-1) % len(spans), (ids[-1]+1) % len(spans)
+        if used.intersection([before, *ids, after]):
+            raise JunctionBankTransitionUnavailable('Straight crossfall would overlap another transition')
+        za, ga = raw[before].sample(1.)
+        zb, gb = raw[after].sample(0.)
+        ka, kb = float(np.linalg.norm(ga)), float(np.linalg.norm(gb))
+        if za != zb or abs(ka-kb) <= 1e-7 or max(ka,kb) > resolver.maximum_slope:
+            continue
+        length = sum(float(np.linalg.norm(points[(j+1) % len(points)]-points[j])) for j in ids)
+        for bank, (_, interval) in zip((a, b), runs):
+            reports.append(dict(policy='STRAIGHT_OUTER_CROSSFALL', junction=site.text(),
+                section=bank.path.section.id, source_end=bank.origins[0].endpoint.end,
+                side=bank.side, native_interval=interval, total_transition_length=length,
+                first_crossfall=ka, last_crossfall=kb, continuous_gradient_bound=max(ka,kb),
+                physical_limit=resolver.maximum_slope, existing_native_knots=True,
+                geometry_profiles_radii_unchanged=True))
+        used.update(ids)
+        chosen.update(ids)
+    return chosen
+
+
+def reconcile_steps(resolver, spans, points, closed, *, original=None, before=None, after=None,
               baseline=None, original_error=None):
     """Retry only failed mixed generated chains; return rules and typed domains."""
     from .compounds import rim_label
@@ -370,8 +469,9 @@ def reconcile(resolver, spans, points, closed, *, original=None, before=None, af
            for i, (span, label) in enumerate(zip(spans, labels))]
     generated = [_generated(rule) for rule in raw]
     starts = [i for i in range(count) if generated[i] and not generated[i-1]]
-    softened, reports, used = set(), [], set()
+    softened, reports, used, terminal_starts = set(), [], set(), set()
     for start in starts:
+        yield
         ids, stop = [], start
         while generated[stop]:
             ids.append(stop); stop = (stop+1) % count
@@ -384,11 +484,41 @@ def reconcile(resolver, spans, points, closed, *, original=None, before=None, af
             continue
         if baseline is not None and all(gradient_maximum(baseline[i]) <= resolver.maximum_slope for i in ids):
             continue
+        from .retained_arc_fillets import RetainedArcFillet
+        from .island_bank_joins import IslandJoin
         owners = {spans[i].owner for i in ids}
+        derived = set()
+        for i in ids:
+            owner = spans[i].owner
+            layout = resolver.sources[owner].layout
+            curve = layout.boundaries[labels[i].index]
+            if isinstance(curve, (RetainedArcFillet, IslandJoin)):
+                # source_rule above validates the descriptor and exact parent contacts.
+                if getattr(layout, 'generated_junction_area', None) is not curve:
+                    raise JunctionBankTransitionUnavailable('Generated curb lost its source descriptor')
+                if spans[i-1].owner != owner:
+                    end = i
+                    while spans[end].owner == owner:
+                        end = (end+1) % count
+                    parents = curve.parent_arcs if isinstance(curve, RetainedArcFillet) else curve.contacts
+                    if tuple(p.owner for p in parents) != (spans[i-1].owner, spans[end].owner):
+                        raise JunctionBankTransitionUnavailable('Generated curb lost its ordered source contacts')
+                derived.add(owner)
+        owners -= derived
         nodes = {getattr(resolver.sources[owner].layout, 'original_junction', None) for owner in owners}
+        if None in nodes and baseline is not None and not derived and not softened:
+            from .auxiliary_corner import auxiliary_steps
+            changes = yield from auxiliary_steps(resolver, spans, labels, raw, points, ids, baseline,
+                                                 reports=reports)
+            if changes and not used.intersection(changes):
+                baseline = list(baseline)
+                used.update(changes)
+                for i, rule in changes.items():
+                    baseline[i] = rule
+                continue
         if None in nodes:
             raise JunctionBankTransitionUnavailable('Mixed generated chain needs declared original junctions')
-        junction = next(iter(nodes)) if len(nodes) == 1 else None
+        junction = next(iter(nodes)) if len(nodes) == 1 and not derived else None
         for owner in owners:
             source = resolver.sources[owner]
             original_junction = source.layout.original_junction
@@ -438,6 +568,21 @@ def reconcile(resolver, spans, points, closed, *, original=None, before=None, af
                     index = (index+direction) % count
                 if extension is not None:
                     break
+            terminal = False
+            if extension is None:
+                from .terminal_bank_policy import PEAK, terminal_extension
+                terminal_required = required * PEAK / 1.875
+                for direction, anchor in ((-1, previous), (1, stop)):
+                    if float(raw[anchor].sample(.5)[0]) <= min(float(za), float(zb))+1e-10:
+                        continue
+                    extension = yield from terminal_extension(
+                        resolver, spans, labels, raw, points, junction, direction, anchor,
+                        length, terminal_required)
+                    if extension is not None:
+                        terminal = True
+                        required = terminal_required
+                        terminal_starts.add(extension[0][-1] if direction == -1 else start)
+                        break
             if extension is None:
                 raise JunctionBankTransitionUnavailable('No existing finite inner-bank knot meets the physical slope bound',
                     scope=dict(junction=junction.text(), required_length=required, generated_length=length))
@@ -450,8 +595,11 @@ def reconcile(resolver, spans, points, closed, *, original=None, before=None, af
                 outward_interval=(first_at, last_at), opposite_contact=domain.maximum_station,
                 opposite_owner=domain.opposite_owner.text(), unchanged_mouth=domain.mouth_station,
                 required_length=required, total_transition_length=length,
-                continuous_gradient_bound=math.hypot(1.875*abs(float(za)-float(zb))/length, k),
+                continuous_gradient_bound=math.hypot((PEAK if terminal else 1.875)*abs(float(za)-float(zb))/length, k),
                 physical_limit=limit, existing_native_knots=True, geometry_profiles_radii_unchanged=True))
+            if terminal:
+                reports[-1].update(policy='FINITE_ORIGINAL_TERMINAL_BANK_TRANSITION',
+                                   opposite_contact=domain.opposite_station)
             if domain.far_junction is not None:
                 reports[-1].update(opposite_contact=domain.opposite_station,
                     maximum_outward_station=domain.maximum_station, far_junction=domain.far_junction.text(),
@@ -459,13 +607,18 @@ def reconcile(resolver, spans, points, closed, *, original=None, before=None, af
         if used.intersection(active):
             raise JunctionBankTransitionUnavailable('Adjacent finite transitions need a single explicit source-domain blend')
         used.update(active); softened.update(active)
+    if original_error is not None:
+        from .source_curb_conditions import SourceAnchorConflict
+        if isinstance(original_error, SourceAnchorConflict):
+            softened.update(_straight_crossfalls(resolver, spans, points, raw, used, reports))
     if not softened:
         if original_error is not None:
             raise original_error
-        return baseline, ()
-    result = resolver._chain_rules(spans, points, closed, before=before, after=after,
-                                   original=original, soften=softened)
-    if any(gradient_maximum(result[i]) > resolver.maximum_slope for i in softened):
+        return baseline, tuple(reports)
+    result = yield from resolver._chain_steps(spans, points, closed, before=before, after=after,
+                                   original=original, soften=softened, terminal_starts=terminal_starts)
+    if any((result[i].gradient_bound() if hasattr(result[i], 'gradient_bound') else
+            gradient_maximum(result[i])) > resolver.maximum_slope for i in softened):
         raise JunctionBankTransitionUnavailable('Finite source-bank transition lost its continuous slope certificate')
     return result, tuple(reports)
 

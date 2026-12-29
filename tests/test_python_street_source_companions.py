@@ -73,7 +73,7 @@ class SourceCompanionTests(unittest.TestCase):
         self.assertIn(Key('profile', 401), plan.dependencies)
 
     def test_existing_prepared_resource_is_not_repeated_and_owners_cannot_overlap(self):
-        with patch('tested_python_streets.source_companions.canonical_reprepare') as rebuild:
+        with patch('tested_python_streets.paired_source_sampling.canonical_reprepare') as rebuild:
             groups, resources = prepare(self.context, (self.specification.group,),
                                          prepared_bundle_ids=(self.bundle.id,))
             rebuild.assert_not_called()

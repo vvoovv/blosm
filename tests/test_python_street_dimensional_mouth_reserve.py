@@ -64,10 +64,22 @@ def candidate(planner,site,raw):
 
 
 class DimensionalMouthReserveTests(unittest.TestCase):
+    def test_style_can_clear_the_width_before_singleton_recovery(self):
+        planner,site,raw=fixture()
+        layout=correct(planner,site.key,raw)
+        record=layout.ordinary_complete_mouth_clearance
+        fit=record['local_width_transition']
+        self.assertEqual(fit['policy'],'LOCAL_SOURCE_BANK_WIDTH_CONTINUATION')
+        self.assertEqual(fit['radius'],3.)
+        self.assertLessEqual(fit['curvature_bound'],1./3.)
+        self.assertLessEqual(record['complete_source_width']['maximum_error'],.002)
+        self.assertTrue(record['original_paths_profiles_incidence_preserved'])
+
     def test_normal_update_retains_full_profiles_and_uses_only_the_normal_wide_reserve(self):
         from tested_python_streets.backend import PythonMeshBackend
         from tested_python_streets.ownership import PLAN,footprint_key,surface_key
-        planner,site,raw=fixture();network=planner.context.network;before=network.to_dict()
+        # STRICT still reaches the dimensional reserve after the STYLE fit.
+        planner,site,raw=fixture(mode='STRICT');network=planner.context.network;before=network.to_dict()
         backend=PythonMeshBackend(network.settings);update=backend.prepare(network)
         group=update.products[PLAN].by_site[site.key]
         initial=update.products[footprint_key(site.key)]
@@ -96,7 +108,7 @@ class DimensionalMouthReserveTests(unittest.TestCase):
 
     def test_reversed_rotated_translated_sources_keep_the_same_bounded_rule(self):
         for reverse,angle,shift in ((False,0.,(0.,0.)),(True,.513,(1200.,-1800.))):
-            planner,site,raw=fixture(reverse,angle,shift)
+            planner,site,raw=fixture(reverse,angle,shift,mode='STRICT')
             before=planner.context.network.to_dict();group=candidate(planner,site,raw)
             records=group.physical_layout.ordinary_complete_mouth_clearance['dimensional_lead_reserve_advances']
             self.assertEqual(len(records),1);record,=records
@@ -106,7 +118,7 @@ class DimensionalMouthReserveTests(unittest.TestCase):
             self.assertEqual(planner.context.network.to_dict(),before)
 
     def test_no_extra_movement_narrow_root_or_unsupported_primitive_is_admitted(self):
-        planner,site,raw=fixture();group=candidate(planner,site,raw)
+        planner,site,raw=fixture(mode='STRICT');group=candidate(planner,site,raw)
         old={(a.source.id,a.end):(a,s) for a,s in zip(raw.approaches,raw.outward_stations)}
         wide=next((a,t) for a,t in zip(group.physical_layout.approaches,
             group.physical_layout.outward_stations) if a.source.id==3)

@@ -68,7 +68,7 @@ class WhollyOwnedBundleTests(unittest.TestCase):
         try:
             with self.assertRaisesRegex(WhollyOwnedBundleUnavailable,'physical layout'):
                 WhollyOwnedBundleDomain.build(context,bundle)
-            with patch('tested_python_streets.bundle_compounds.CompoundBundleBuilder.build',side_effect=previous):
+            with patch('tested_python_streets.bundle_compounds.CompoundBundleBuilder.build_steps',side_effect=previous):
                 with self.assertRaises(UnequalBundleVisibilityError) as caught:BundleProvider.build(context,bundle)
                 self.assertIs(caught.exception,previous)
         finally:
@@ -118,15 +118,15 @@ class WhollyOwnedBundleTests(unittest.TestCase):
         try:
             for sid in bundle.sections:
                 context.products[model.Key('road',sid)]=CarriagewayProvider.build(context,context.network.section_index[sid],attachments[sid])
-            with patch('tested_python_streets.bundle_compounds.CompoundBundleBuilder.build',return_value='old success'), \
+            with patch('tested_python_streets.bundle_compounds.CompoundBundleBuilder.build_steps',return_value=_python_street_package.prepared_steps('old success')), \
                  patch('tested_python_streets.wholly_owned_bundle.WhollyOwnedBundleSeparator.build') as new:
                 self.assertEqual(BundleProvider.build(context,bundle),'old success');new.assert_not_called()
             previous=UnequalBundleVisibilityError('original unsupported visibility')
-            with patch('tested_python_streets.bundle_compounds.CompoundBundleBuilder.build',side_effect=previous), \
+            with patch('tested_python_streets.bundle_compounds.CompoundBundleBuilder.build_steps',side_effect=previous), \
                  patch('tested_python_streets.wholly_owned_bundle.WhollyOwnedBundleSeparator.build',side_effect=WhollyOwnedBundleUnavailable('not eligible')):
                 with self.assertRaises(UnequalBundleVisibilityError) as caught:BundleProvider.build(context,bundle)
                 self.assertIs(caught.exception,previous)
-            with patch('tested_python_streets.bundle_compounds.CompoundBundleBuilder.build',side_effect=previous), \
+            with patch('tested_python_streets.bundle_compounds.CompoundBundleBuilder.build_steps',side_effect=previous), \
                  patch('tested_python_streets.wholly_owned_bundle.WhollyOwnedBundleSeparator.build',side_effect=ValueError('eligible source guard failed')):
                 with self.assertRaisesRegex(ValueError,'eligible source guard failed'):BundleProvider.build(context,bundle)
         finally:

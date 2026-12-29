@@ -4,6 +4,8 @@ import unittest
 import numpy as np
 import _python_street_package
 from tested_python_streets.backend import PythonMeshBackend
+from tested_python_streets.compound_dimensional_corners import DimensionalCompositeCurb
+from tested_python_streets.ownership import surface_key
 from tested_python_streets.model import Section, Network, Intersection, End, Key
 
 
@@ -22,7 +24,12 @@ class CurbLeadTests(unittest.TestCase):
         update = PythonMeshBackend(network.settings).prepare(network)
         self.assertEqual(network.to_dict(), original)
         layout = update.products[Key('mouths', 1)]
-        boundary, = [b for b in layout.boundaries if b.continuation is not None]
+        # A source union uses the mouth layout only for its entrance rows.
+        # Check the actual root-anchored transition used for pavement.
+        product = update.products[surface_key(Key('intersection', 1))]
+        boundary, = [piece.curve for footprint in product.group.footprints
+                     for curb in footprint.layout.boundaries if isinstance(curb, DimensionalCompositeCurb)
+                     for piece in curb.pieces if getattr(getattr(piece, 'curve', None), 'continuation', None) is not None]
         self.assertEqual(boundary.corner.radius, 2.)
         self.assertLessEqual(boundary.continuation.curvature_bound, .5)
         # A dense independent derivative check also confirms the same radius.

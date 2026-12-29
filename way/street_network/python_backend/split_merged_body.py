@@ -13,16 +13,16 @@ from .drainage import BoundaryDrainage
 from .four_side_charts import quality
 from .mesh import Assembler, Mesh
 from .model import Key
-from .validation import validate_overlaps
+from .validation import validate_overlaps_steps
 
 
 class BoundedMergedRunBody(MergedRunBody):
     allow_separated_profiles = False
-    def build_between(self, context, bundle, approach, cuts, *, namespace):
+    def build_between_steps(self, context, bundle, approach, cuts, *, namespace):
         try:
-            return super().build_between(context, bundle, approach, cuts, namespace=namespace)
+            return (yield from super().build_between_steps(context, bundle, approach, cuts, namespace=namespace))
         except MergedBodyCellBudgetError as original:
-            return self._split(context, bundle, approach, cuts, namespace, original)
+            return (yield from self._split(context, bundle, approach, cuts, namespace, original))
 
     def _split(self, context, bundle, approach, cuts, namespace, original):
         frame, field = approach.frame_chart, approach.field
@@ -50,7 +50,7 @@ class BoundedMergedRunBody(MergedRunBody):
             if station in tried:continue
             tried.add(station)
             try:
-                result = self._at_station(context, bundle, approach, cuts, namespace,
+                result = yield from self._at_station(context, bundle, approach, cuts, namespace,
                     original, first, last, reserve, station)
                 if self.allow_separated_profiles:
                     result[2]['separated_source_computation'] = dict(
@@ -96,7 +96,7 @@ class BoundedMergedRunBody(MergedRunBody):
                      cuts[role, 1] if part == end == 1 else midpoint[role])
                      for role in (0, 1) for end in (0, 1)}
             body = MergedRunBody()
-            pavement, grass, report = body.build_between(context, bundle, approach, local,
+            pavement, grass, report = yield from body.build_between_steps(context, bundle, approach, local,
                                                        namespace=(namespace, 'bounded body', part))
             keys = list(body.pavement_keys)
             at = 1-part
@@ -184,7 +184,7 @@ class BoundedMergedRunBody(MergedRunBody):
         self.cut_keys = {(role, end): children[end].cut_keys[role, end] for role in (0, 1) for end in (0, 1)}
         self.open_grass_cuts = {end: children[end].open_grass_cuts[end] for end in (0, 1)
                                if end in children[end].open_grass_cuts}
-        overlap = validate_overlaps(payloads, cell_size=2.)
+        overlap = yield from validate_overlaps_steps(payloads, cell_size=2.)
         report = dict(construction='two bounded source bodies after one-body cell-budget failure',
             original_cell_budget=original.limit, original_candidate_quads=original.quads,
             child_cell_budgets=[child.max_cells for child in children], complete_leaf_limit=limit,

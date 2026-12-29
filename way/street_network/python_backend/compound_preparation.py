@@ -103,7 +103,7 @@ class DeferredCompoundPlanner:
         width_planner=CompoundPortPlanner(self.context,tuple(self.sites.values()),self.layouts)
         for group in ordinary_groups:
             yield
-            if (width_planner.incomplete_source_widths(group) and not any(
+            if ((yield from width_planner.incomplete_source_width_steps(group)) and not any(
                     getattr(self.layouts[member], 'absorbed_transitions', ()) for member in group.members)):
                 pending.update(group.members)
         if not pending:
@@ -207,7 +207,7 @@ class DeferredCompoundPlanner:
     def exterior(self, members, *, retain_source_curbs=False):
         return drain_steps(self.exterior_steps(members, retain_source_curbs=retain_source_curbs))
 
-    def exterior_steps(self, members, *, retain_source_curbs=False):
+    def exterior_steps(self, members, *, retain_source_curbs=False, crossing=None):
         from .compound_ports import CompoundPortPlanner, ExteriorSpecification, SourceContainmentError
         from .intersections import IntersectionProvider, Mouth
         from .transitions import required
@@ -267,7 +267,7 @@ class DeferredCompoundPlanner:
             group=certify_partial(self.context,group,partial_claims)
             from .wholly_owned_bundle_preparation import certify as certify_free_counterpart
             return certify_free_counterpart(self.context,group)
-        if cycles:return (yield from source_union())
+        if cycles and crossing is None:return (yield from source_union())
         by_end={End(a.source.id,a.end):a for a in approaches}
         median_pairs=tuple((first,last) for first,last in zip(order,order[1:]+order[:1])
             if first in bundle_ports and last in bundle_ports
@@ -275,20 +275,29 @@ class DeferredCompoundPlanner:
             and bundle_ports[first][1]!=bundle_ports[last][1]
             and by_end[first].profile.half==-1 and by_end[last].profile.half==1)
         specification=ExteriorSpecification(members[0].id,radii,order,median_pairs)
-        from .compound_curbs import (retained_layout,RetainedCurbOverlapError,RetainedSourceRouteError,
+        from .compound_curbs import (retained_layout_steps,RetainedCurbOverlapError,RetainedSourceRouteError,
                                     RetainedCornerContactError)
         try:
-            if retain_source_curbs:
-                physical=retained_layout(self,specification,approaches,chains,retain_all=True)
+            if crossing is not None:
+                from .divided_crossing_layout import median_caps
+                if len(cycles) != 1 or consumed != set(crossing.origin.internal) or prefix_claims:
+                    raise ValueError('Divided crossing no longer owns exactly its internal routes')
+                caps = yield from median_caps(self, specification, chains, crossing)
+                physical = yield from retained_layout_steps(self, specification, approaches, chains,
+                                                            retain_all=True, fitted_caps=caps)
+            elif retain_source_curbs:
+                physical=yield from retained_layout_steps(self,specification,approaches,chains,retain_all=True)
             else:
-                physical=IntersectionProvider.curved_boundary(self.context,specification,approaches)
+                physical=yield from IntersectionProvider.curved_boundary_steps(self.context,specification,approaches)
         except (RetainedCurbOverlapError,RetainedSourceRouteError,RetainedCornerContactError) as failure:
+            if crossing is not None:raise
             return (yield from source_union(failure))
         except Exception as failure:
+            if crossing is not None:raise
             from .intersections import CornerConstructionError
             if not isinstance(failure,CornerConstructionError):raise
             try:
-                physical=retained_layout(self,specification,approaches,chains)
+                physical=yield from retained_layout_steps(self,specification,approaches,chains)
             except (RetainedCurbOverlapError,RetainedSourceRouteError,RetainedCornerContactError) as retained_failure:
                 return (yield from source_union(retained_failure))
         mouths=dict(physical.mouths)
@@ -315,6 +324,7 @@ class DeferredCompoundPlanner:
         try:
             loops=RegionUnion().build((footprint.region,))
         except ValueError as failure:
+            if crossing is not None:raise
             if str(failure)!='A physical footprint boundary intersects or touches itself':raise
             from .compound_port_overlap import shared_port_neighbors
             neighbors=shared_port_neighbors(self,set(members),physical)
@@ -325,9 +335,9 @@ class DeferredCompoundPlanner:
         if len(loops)!=1 or loops[0].hole:
             raise ValueError('Deferred junction compound needs one simple physical exterior')
         try:
-            CompoundPortPlanner(self.context,tuple(self.sites.values()),{}).check_support(consumed,loops[0])
+            yield from CompoundPortPlanner(self.context,tuple(self.sites.values()),{}).check_support_steps(consumed,loops[0])
         except SourceContainmentError:
-            if retain_source_curbs:raise
+            if retain_source_curbs or crossing is not None:raise
             return (yield from self.exterior_steps(members,retain_source_curbs=True))
         from .owned_prefixes import certify
         certify(self.context,self.sites[members[0]],physical,prefix_claims)
@@ -338,12 +348,19 @@ class DeferredCompoundPlanner:
         try:
             physical.source_cycle_full_width_proof=certify_layout(self.context,group,consumed)
         except SourceStripContainmentError as failure:
+            if crossing is not None:raise
             # Centerline clearance alone does not retain complete original
             # curbs, particularly beside a displaced returning source road.
             # Rebuild from the same finite strips and original local corners;
             # its unchanged source/root/profile guards must qualify again.
             from .compound_curbs import RetainedSourceWidthError
             return (yield from source_union(RetainedSourceWidthError(consumed,failure)))
+        if crossing is not None:
+            from .partial_bundle_claims import certify_whole_separation
+            from .divided_crossing_layout import certify_clearance
+            certify_whole_separation(self.context,group,partial_claims)
+            certify_clearance(self.context, loops[0].xy, crossing)
+            physical.divided_crossing = crossing
         group=certify_partial(self.context,group,partial_claims)
         from .wholly_owned_bundle_preparation import certify as certify_free_counterpart
         return certify_free_counterpart(self.context,group)

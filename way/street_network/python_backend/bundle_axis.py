@@ -7,7 +7,8 @@ this first chart branch requires compatible, aligned free end caps. Junction
 caps continue through the separated boundary provider until compound charts
 are available. No eligible geometry is silently trimmed to a common rectangle.
 """
-from dataclasses import dataclass
+from .updates import drain_steps
+from dataclasses import dataclass, field
 import math
 import numpy as np
 from .mesh import Assembler, Mesh
@@ -77,6 +78,21 @@ class Island:
 class SeparatedPlan:
     mode: str = 'separated'
     reason: str | None = None
+    _finite_free_query: object = field(default=None, repr=False, compare=False)
+    _finite_free_physical: object = field(default=None, repr=False, compare=False)
+
+    @property
+    def requires_separator_query(self):
+        return self._finite_free_query is not None
+
+    def height(self, xy):
+        if self._finite_free_query is None:
+            raise ValueError('This separated Bundle has no prepared grass height field')
+        result = self._finite_free_query.evaluate(np.atleast_2d(xy))
+        return result[0] if np.ndim(xy) == 1 else result
+
+    def release_geometry(self):
+        self._finite_free_physical = None
 
 
 class AxialPlan:
@@ -572,13 +588,16 @@ class AxialPlan:
 
 
 def plan(context, bundle):
+    return drain_steps(plan_steps(context, bundle))
+
+def plan_steps(context, bundle):
     from .ownership import PLAN
     ownership = context.products.get(PLAN)
     prepared = getattr(ownership, 'bundle_sources', {}).get(bundle.id)
     if prepared is not None:
         from .bundle_merged_plan import MergedBundlePlan
-        return MergedBundlePlan(context, bundle, prepared)
-    candidate = _established_plan(context, bundle)
+        return (yield from MergedBundlePlan.create_steps(context, bundle, prepared))
+    candidate = yield from _established_plan_steps(context, bundle)
     if candidate.mode != 'separated':
         return candidate
     from .separator_ports import PORTS
@@ -606,6 +625,9 @@ def plan(context, bundle):
 
 
 def _established_plan(context, bundle):
+    return drain_steps(_established_plan_steps(context, bundle))
+
+def _established_plan_steps(context, bundle):
     if len(bundle.members) != 2 or not all(m.complete for m in bundle.members):
         return SeparatedPlan()
     if bundle.interior_section_ids:
@@ -613,7 +635,7 @@ def _established_plan(context, bundle):
         merged = context.products.get(preparation_key(bundle))
         if merged is not None:
             from .bundle_merged_plan import MergedBundlePlan
-            return MergedBundlePlan(context, bundle, merged)
+            return (yield from MergedBundlePlan.create_steps(context, bundle, merged))
         from .bundle_angular_internal import InteriorAngularPlan
         try:
             return InteriorAngularPlan.build(context, bundle) or SeparatedPlan()

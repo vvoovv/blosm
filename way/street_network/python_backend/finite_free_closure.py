@@ -89,24 +89,7 @@ def _physical_corner(context, endpoint, coordinate, expected):
     first = endpoint.section_id, endpoint.end
     u = .5*(coordinate*(1 if endpoint.end == 0 else -1)+1.)
     if isinstance(product, CompoundProduct):
-        li, node, at = product.port_points[(*first, u)]
-        size = len(product.rims[li])
-        steps = [step for step, edge in ((1, node), (-1, (node-1) % size)) if product.kinds[li][edge] == 'curb']
-        if len(steps) != 1: raise ValueError('The declared stopping bank has no unique physical curb continuation')
-        step = steps[0];nodes = [node];current = node
-        while True:
-            edge = current if step == 1 else (current-1) % size
-            if product.kinds[li][edge] != 'curb': break
-            current = (current+step) % size;nodes.append(current)
-            if len(nodes) > min(size, 20000): raise ValueError('Finite physical curb trace exceeds its boundary budget')
-        other = [(sid, end, value) for (sid, end, value), (loop, vertex, at) in product.port_points.items()
-                 if loop == li and vertex == current and (sid, end) != first and value in (0., 1.)]
-        if len(other) != 1: raise ValueError('The next physical mouth of the stopping curb is ambiguous')
-        sid, end, value = other[0]
-        curve = product.edge_cap(first, (sid, end), u, value)
-        if not np.array_equal(curve, product.rims[li][nodes]):
-            raise ValueError('Finite physical curb trace disagrees with its published whole-edge cap')
-        next_end = sid, end
+        curve, next_end, _ = product.next_curb_mouth(first, u)
     else:
         index = port.approach_index
         preceding = u == 1.

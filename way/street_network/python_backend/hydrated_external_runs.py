@@ -4,6 +4,7 @@ This consumer has no runtime discovery hook. Original visits and published
 physical profiles are supplied explicitly; a common fibre already transported
 to the independently certified run chart is the only merged-side interface.
 """
+from .updates import drain_steps
 from types import SimpleNamespace
 import numpy as np
 
@@ -19,8 +20,8 @@ from .mesh import Mesh
 from .model import End, Key
 from .ownership import PLAN, surface_key
 from .paired_source_body import PairedSourceBodyPiece
-from .source_mesh_containment import certify_mesh
-from .validation import validate_overlaps
+from .source_mesh_containment import certify_mesh_steps
+from .validation import validate_overlaps_steps
 
 
 class HydratedExternalDomain(ExternalRunDomain):
@@ -86,6 +87,9 @@ class HydratedExternalRunWithCap(MergedRunWithExternalCap):
         return actual if actual is not None else BundleProvider.cap(context, *members, end, rim_source=sampling)
 
     def build(self, context, bundle, spans, mouth, merged_cut, *, frame, namespace):
+        return drain_steps(self.build_steps(context, bundle, spans, mouth, merged_cut, frame=frame, namespace=namespace))
+
+    def build_steps(self, context, bundle, spans, mouth, merged_cut, *, frame, namespace):
         try: hash(namespace)
         except TypeError: raise ValueError('Hydrated external assembly needs a stable hashable namespace')
         merged_end = mouth.approach.end_index
@@ -127,7 +131,7 @@ class HydratedExternalRunWithCap(MergedRunWithExternalCap):
         self._spans, self._mouth, self._merged_cut = tuple(spans), mouth, merged_cut
         view = SimpleNamespace(field=field, frame_chart=frame,
             paths=tuple(context[Key('path', sid)] for sid in sections), sign=1. if merged_end == 0 else -1.)
-        pavement, grass, legacy = super().build(context, bundle, view, merged_cut)
+        pavement, grass, legacy = yield from super().build_steps(context, bundle, view, merged_cut)
         limit = self.body.max_cells
         checks = []
         for mesh in (pavement, grass):
@@ -150,10 +154,10 @@ class HydratedExternalRunWithCap(MergedRunWithExternalCap):
                 maximum_slope=slopes, longitudinal_bound=along,
                 minimum_corner_sine_limit=.03 if mesh.material != 'grass' else None,
                 carriageway_longitudinal_limit=.03 if mesh.material != 'grass' else None, drainage=drainage))
-        containment = certify_mesh(pavement, curves, source_error=.1*context.network.settings.curve_tolerance,
+        containment = yield from certify_mesh_steps(pavement, curves, source_error=.1*context.network.settings.curve_tolerance,
             mesh_error=.6*context.network.settings.curve_tolerance,
             maximum_error=.7*context.network.settings.curve_tolerance+1e-7, max_cells=limit)
-        stored_containment = certify_mesh(Mesh(pavement.xyz.astype(np.float32).astype(float), pavement.quads),
+        stored_containment = yield from certify_mesh_steps(Mesh(pavement.xyz.astype(np.float32).astype(float), pavement.quads),
             curves, source_error=.1*context.network.settings.curve_tolerance,
             mesh_error=.6*context.network.settings.curve_tolerance,
             maximum_error=.7*context.network.settings.curve_tolerance+1e-7, max_cells=limit)
@@ -176,13 +180,14 @@ class HydratedExternalRunWithCap(MergedRunWithExternalCap):
                 nodes.append(int(matches[0]))
             self.external_profile_ids[role, end] = np.asarray(nodes, dtype=np.int32)
         payloads = {Key('hydrated_external_pavement', 0): pavement, Key('hydrated_external_grass', 0): grass}
-        for owner in self.domain.physical_owners | {mouth.owner}:
+        # Mesh order determines overlap batch boundaries in saved metadata.
+        for owner in sorted(self.domain.physical_owners | {mouth.owner}):
             product = context[surface_key(owner)]
             if product.pavement.mesh is None:
                 raise ValueError('Hydrated external run needs accepted hydrated original junction products')
             payloads[Key('physical_junction_pavement', owner.id)] = product.pavement.mesh
             if product.grass is not None: payloads[Key('physical_junction_grass', owner.id)] = product.grass.mesh
-        overlap = validate_overlaps(payloads, cell_size=2.)
+        overlap = yield from validate_overlaps_steps(payloads, cell_size=2.)
         self.frame, self.field = frame, field
         return pavement, grass, dict(construction='hydrated original source run with actual external rounded cap',
             source_sections=list(sections), source_intervals=[list(span.source_intervals) for span in spans],

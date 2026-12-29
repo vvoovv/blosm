@@ -14,12 +14,12 @@ class BoundedMergedBodyTests(unittest.TestCase):
             frame, field, approach, cuts, context, bundle = fixture(separated,
                 angle=.713, translation=(1200., -1800.))
             before = {key: points.copy() for key, points in cuts.items()}
-            build = MergedRunBody.build_between
+            build = MergedRunBody.build_between_steps
             def exhausted(body, *args, **kwargs):
                 if isinstance(body, BoundedGappedRunBody):
                     raise MergedBodyCellBudgetError(9000, 8000)
                 return build(body, *args, **kwargs)
-            with patch.object(MergedRunBody, 'build_between', exhausted):
+            with patch.object(MergedRunBody, 'build_between_steps', exhausted):
                 bounded = BoundedGappedRunBody()
                 pavement, grass, report = bounded.build_between(context, bundle,
                     approach, cuts, namespace=('gapped', separated))
@@ -39,17 +39,17 @@ class BoundedMergedBodyTests(unittest.TestCase):
 
     def test_separated_child_grass_partitions_must_match_exactly(self):
         frame, field, approach, cuts, context, bundle = fixture(True)
-        build = MergedRunBody.build_between
+        build = MergedRunBody.build_between_steps
         def changed(body, *args, **kwargs):
             if isinstance(body, BoundedGappedRunBody):
                 raise MergedBodyCellBudgetError(9000, 8000)
-            result = build(body, *args, **kwargs)
+            result = yield from build(body, *args, **kwargs)
             if kwargs['namespace'][-1] == 1:
                 points, names = body.open_grass_cuts[0]
                 points = points.copy();points[len(points)//2, 0] += 1e-8
                 body.open_grass_cuts[0] = points, names
             return result
-        with patch.object(MergedRunBody, 'build_between', changed), self.assertRaisesRegex(
+        with patch.object(MergedRunBody, 'build_between_steps', changed), self.assertRaisesRegex(
                 ValueError, 'identical complete grass fibre'):
             BoundedGappedRunBody().build_between(context, bundle, approach, cuts, namespace='bad grass')
 
@@ -63,11 +63,11 @@ class BoundedMergedBodyTests(unittest.TestCase):
         np.testing.assert_array_equal(expected[0].quads, result[0].quads)
         self.assertEqual(expected[2], result[2])
         source = {key: points.copy() for key, points in cuts.items()}
-        build = MergedRunBody.build_between
+        build = MergedRunBody.build_between_steps
         def exhausted(body, *args, **kwargs):
             if isinstance(body, BoundedMergedRunBody): raise MergedBodyCellBudgetError(9000, 8000)
             return build(body, *args, **kwargs)
-        with patch.object(MergedRunBody, 'build_between', exhausted):
+        with patch.object(MergedRunBody, 'build_between_steps', exhausted):
             bounded = BoundedMergedRunBody()
             pavement, grass, report = bounded.build_between(context, bundle, approach, cuts, namespace='split')
         self.assertIsNone(grass)
@@ -87,11 +87,11 @@ class BoundedMergedBodyTests(unittest.TestCase):
 
     def test_actual_separated_fronts_and_nonbudget_errors_do_not_enter_the_new_family(self):
         frame, field, approach, cuts, context, bundle = fixture('mixed')
-        build = MergedRunBody.build_between
+        build = MergedRunBody.build_between_steps
         def exhausted(body, *args, **kwargs):
             if isinstance(body, BoundedMergedRunBody): raise MergedBodyCellBudgetError(9000, 8000)
             return build(body, *args, **kwargs)
-        with patch.object(MergedRunBody, 'build_between', exhausted), self.assertRaisesRegex(ValueError, 'two actual merged'):
+        with patch.object(MergedRunBody, 'build_between_steps', exhausted), self.assertRaisesRegex(ValueError, 'two actual merged'):
             BoundedMergedRunBody().build_between(context, bundle, approach, cuts, namespace='invalid')
         broken = {key: points.copy() for key, points in cuts.items()}
         broken[0, 0] = broken[0, 0][1:]

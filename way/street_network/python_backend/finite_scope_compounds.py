@@ -159,13 +159,18 @@ def _cut(approach,side,center,direction):
     # The complete finite route must cross the plane only once. The ordinary
     # source chord tolerance also bounds possible offset-curve crossings.
     samples=_source_stations(approach,approach.length,.3,.00025)
-    values=np.asarray([value(s) for s in samples])
+    values = np.empty(len(samples))
+    for start in range(0, len(samples), 16):
+        yield
+        end = min(start + 16, len(samples))
+        values[start:end] = [value(s) for s in samples[start:end]]
     changes=np.flatnonzero((values[:-1]<0.)&(values[1:]>=0.))
     if values[0]>=0. or values[-1]<=0. or len(changes)!=1 or np.any(
             (values[:-1]>1e-7)&(values[1:]<-1e-7)):
         raise ValueError('Composed scope needs one original finite curb crossing')
     at=int(changes[0]);lo,hi=samples[at],samples[at+1]
     for _ in range(56):
+        yield
         mid=.5*(lo+hi)
         if value(mid)<0.:lo=mid
         else:hi=mid
@@ -173,12 +178,53 @@ def _cut(approach,side,center,direction):
     return station,approach.point(station,approach.offset+side*.5*approach.width)
 
 
+class ScopeBankCurb(PreparedCapCurb):
+    """Finite original bank, in the traversal order of the physical rim."""
+    def __init__(self, approach, stations, side, reverse=False):
+        from .source_curb_coordinates import CurbCoordinates
+        offset = approach.offset + side * .5 * approach.width
+        points = approach.point(stations, offset)
+        order = slice(None, None, -1 if reverse else 1)
+        super().__init__(points[order])
+        self.source_coordinates = CurbCoordinates(
+            approach.path, stations[order], np.full(len(stations), offset),
+            np.full(len(stations), side), approach=approach, evaluation_grid=stations)
+        self.source_coordinates.validate(self.points)
+
+
+def scope_bank_transition(layout, index, curve):
+    """Identify a complete bank between the grade cut and its own full mouth."""
+    if not isinstance(curve, ResampledScopeCurb):
+        return None
+    arms=layout.approaches
+    first,last=arms[index],arms[(index+1)%len(arms)]
+    cut_first=isinstance(first,ExpandedScopePort)
+    if cut_first == isinstance(last,ExpandedScopePort):
+        return None
+    port,road=(first,last) if cut_first else (last,first)
+    if road is not port.wide and road is not port.other:
+        raise ValueError('Finite grade cut lost its continuing bank')
+    if len(curve.source_curves)!=1:
+        return None
+    _,_,bank=curve.source_curves[0]
+    if not isinstance(bank,ScopeBankCurb) or bank.source_coordinates.approach is not road:
+        return None
+    cut=port.other_cut if road is port.other else port.cut_station
+    mouth=layout.outward_stations[(index+1)%len(arms) if cut_first else index]
+    side=int(bank.source_coordinates.sides[0])
+    ends=road.point(np.array((cut,mouth)),road.offset+side*.5*road.width)
+    if not cut_first:
+        ends=ends[::-1]
+    if mouth<=cut or np.max(np.linalg.norm(curve.points[[0,-1]]-ends,axis=1))>1.e-7:
+        raise ValueError('Finite grade transition leaves its two original bank stations')
+    return cut_first, road, mouth, side, port
+
+
 def _source_prefix(owner,approach,distance,radial,stations,*,internal=False):
-    right=approach.point(stations,approach.offset+.5*approach.width)
-    left=approach.point(stations,approach.offset-.5*approach.width)[::-1]
+    curves=(ScopeBankCurb(approach,stations,1), ScopeBankCurb(approach,stations,-1,True))
+    right,left=(curve.points for curve in curves)
     u=np.linspace(1.,0.,2*radial+1)
     mouth=approach.point(distance,approach.offset+approach.width*(u-.5))
-    curves=(PreparedCapCurb(right),PreparedCapCurb(left))
     xy=np.vstack((right[:-1],mouth[:-1],left))
     labels=[RimSegment('curb',0,float(a/curves[0].length),float(b/curves[0].length))
         for a,b in zip(curves[0].stations,curves[0].stations[1:])]
@@ -245,7 +291,7 @@ def _compose(context,sites,layouts,group,neighbor):
     from .corner_patch import corner_patch
     from .intersections import JunctionLayout,Mouth
     from .profiles import memberships
-    from .source_strip_containment import certify
+    from .source_strip_containment import certify_steps
     old_layout=group.physical_layout
     ports=old_layout.finite_scope_ports
     if len(ports)!=1 or not isinstance(ports[0],FiniteScopeSpurPort) or isinstance(ports[0],ExpandedScopePort):
@@ -291,8 +337,8 @@ def _compose(context,sites,layouts,group,neighbor):
                min(a.profile.datum for a in (spur,wide,other,east,inner))>1e-8):
         raise ValueError('Composed finite scope needs the original straight ground scope incidence')
     center=spur.frame(spur.length)[0]
-    cw,pw=_cut(wide,wide_side,center,spur.direction)
-    co,po=_cut(other,other_side,center,spur.direction)
+    cw,pw=yield from _cut(wide,wide_side,center,spur.direction)
+    co,po=yield from _cut(other,other_side,center,spur.direction)
     # A normal physical gore must be tried first. This policy is only for a
     # finite original scope which cannot support any permitted contact.
     first,second=(spur,other) if before is wide else (other,spur)
@@ -343,7 +389,8 @@ def _compose(context,sites,layouts,group,neighbor):
     # original strips. Only the facing wide curb and original cut plane expose.
     sw=samples[id(wide)];sw=sw[sw<=cw+1e-9]
     so=samples[id(other)];so=so[so<=co+1e-9][::-1]
-    wc=wide.point(sw,wide.offset+wide_side*.5*wide.width)
+    cut_bank=ScopeBankCurb(wide,sw,wide_side)
+    wc=cut_bank.points
     oc=other.frame(so)[0]
     ic=inner.frame(samples[id(inner)])[0]
     u=port.mouth_parameters(radial,port.width/(2*radial))
@@ -354,21 +401,24 @@ def _compose(context,sites,layouts,group,neighbor):
     if not forward:cap=cap[::-1];u=u[::-1]
     xy=np.vstack((wc[:-1],cap,oc,ic[1:]))
     kinds=['curb']*(len(wc)-1)+['mouth']*(len(cap)-1)+['internal']*(len(oc)+len(ic))
-    firsts=[0.]*(len(wc)-1)+list(u[:-1])+[0.]*(len(oc)+len(ic))
-    lasts=[1.]*(len(wc)-1)+list(u[1:])+[1.]*(len(oc)+len(ic))
+    bank_parameters=cut_bank.stations/cut_bank.length
+    firsts=list(bank_parameters[:-1])+list(u[:-1])+[0.]*(len(oc)+len(ic))
+    lasts=list(bank_parameters[1:])+list(u[1:])+[1.]*(len(oc)+len(ic))
     from .regions import signed_area
     if signed_area(xy)<0.:
         xy=xy[::-1]
         kinds=list(np.roll(np.asarray(kinds)[::-1],-1))
         firsts,lasts=list(np.roll(np.asarray(lasts)[::-1],-1)),list(np.roll(np.asarray(firsts)[::-1],-1))
-    # One prepared closed curve supplies exact parameters for retained curb
-    # segments; internal parameter values have no physical boundary meaning.
-    closed=PreparedCapCurb(np.vstack((xy,xy[0])))
-    labels=tuple(RimSegment(kind,0,float(firsts[i]) if kind=='mouth' else float(closed.stations[i]/closed.length),
-        float(lasts[i]) if kind=='mouth' else float(closed.stations[i+1]/closed.length)) for i,kind in enumerate(kinds))
+        cut_bank=ScopeBankCurb(wide,sw,wide_side,True)
+        bank_parameters=iter(zip(cut_bank.stations[:-1]/cut_bank.length,
+                                 cut_bank.stations[1:]/cut_bank.length))
+        for i,kind in enumerate(kinds):
+            if kind=='curb':
+                firsts[i],lasts[i]=next(bank_parameters)
+    labels=tuple(RimSegment(kind,0,float(a),float(b)) for kind,a,b in zip(kinds,firsts,lasts))
     cut_owner=Key('a_scope_compound_cut',members[0].id)
     cut=SampledFootprint(Region(cut_owner,xy),labels,SimpleNamespace(approaches=(port,),outward_stations=(0.,),
-        boundaries=(closed,),radial=radial,mouths={},corners=()))
+        boundaries=(cut_bank,),radial=radial,mouths={},corners=()))
     sources.append(cut);port_map[cut_owner,0]=2
     if sum(len(s.region.xy) for s in sources)>8192:
         raise ValueError('Composed finite scope exceeds its bounded source rim budget')
@@ -381,7 +431,7 @@ def _compose(context,sites,layouts,group,neighbor):
         if s.region.owner.kind=='scope_compound_source' and s.region.owner.id in through:continue
         if np.max((s.region.xy-center)@spur.direction)>tolerance:
             raise ValueError('Composed scope crosses its grade cut outside original ground strips')
-    loops=RegionUnion().build(s.region for s in sources)
+    loops=yield from RegionUnion().build_steps(s.region for s in sources)
     if len(loops)!=1 or loops[0].hole:raise ValueError('Composed finite scope needs one simple physical exterior')
     # Complete support from the internal through road can overtake the old
     # external fillet. A newly exposed intersection of its actual curb and
@@ -426,7 +476,7 @@ def _compose(context,sites,layouts,group,neighbor):
                 outward_contact=float(s),outward_intersection=float(q)) for a,s,q in zip(pair,rounded.stations,contact)],
             closure='ACTUAL_ORIGINAL_CURBS',endpoint_extrapolation=False))
         corners.append(rounded)
-        loops=RegionUnion().build(s.region for s in sources)
+        loops=yield from RegionUnion().build_steps(s.region for s in sources)
         if len(loops)!=1 or loops[0].hole:raise ValueError('Rounded composed scope lost its simple physical exterior')
     mouths={}
     for a,d in ((east,de),(wide,dw),(other,do)):
@@ -443,12 +493,15 @@ def _compose(context,sites,layouts,group,neighbor):
         spur.origin.copy(),[0.]*4,mesh_strategy='boundary_chart',finite_scope_ports=(port,))
     footprint,physical=_physical_exterior(members[0],physical,sources,loops[0],port_map)
     physical.finite_scope_rounded_contacts=tuple(rounding_reports)
-    loops=RegionUnion().build((footprint.region,))
+    loops=yield from RegionUnion().build_steps((footprint.region,))
     claims=[SharedClaim(inner.source.id,neighbor if inner.end==0 else source,
         source if inner.end==0 else neighbor,inner.length,0.)]
     claims.extend(replace(c,first_owner=members[0],last_owner=members[0]) for c in group.claims)
-    result=CompoundGroup(members,tuple(claims),(footprint,),loops,physical)
-    physical.finite_scope_source_proof=certify(context,result,{c.section_id for c in claims})
+    exposed={span.owner for curve in physical.boundaries for span in curve.source_spans}
+    carriers=tuple(replace(s,region=replace(s.region,boundary_only=True))
+        for s in sources if s.region.owner in exposed)
+    result=CompoundGroup(members,tuple(claims),(footprint,*carriers),loops,physical)
+    physical.finite_scope_source_proof=yield from certify_steps(context,result,{c.section_id for c in claims})
     for a in (east,wide,other):
         f=next(s for s in sources if s.region.owner==Key('scope_compound_source',2*a.source.id+a.end))
         if not contains_polygon(f.region.xy,loops[0].xy,tolerance=tolerance):
@@ -459,6 +512,11 @@ def _compose(context,sites,layouts,group,neighbor):
 
 
 def compose(context,junctions,layouts,merged_groups):
+    from .updates import drain_steps
+    return drain_steps(compose_steps(context,junctions,layouts,merged_groups))
+
+
+def compose_steps(context,junctions,layouts,merged_groups):
     """Replace a finite group and its explicitly connected deferred neighbor."""
     from .compound_preparation import DeferredCompoundFootprint
     sites={j.key:j for j in junctions};result=[];consumed=set()
@@ -468,5 +526,6 @@ def compose(context,junctions,layouts,merged_groups):
         if not neighbors or not getattr(group.physical_layout,'finite_scope_ports',()):result.append(group);continue
         if len(group.members)!=1 or len(neighbors)!=1 or consumed.intersection(neighbors):
             raise ValueError('Finite scope composition needs one unambiguous adjacent original source junction')
-        result.append(_compose(context,sites,layouts,group,neighbors[0]));consumed.update(neighbors)
+        result.append((yield from _compose(context, sites, layouts, group, neighbors[0])))
+        consumed.update(neighbors)
     return tuple(result)

@@ -96,8 +96,19 @@ def _search(owner, corner, settings, stations, **options):
     return drain_steps(_search_steps(owner, corner, settings, stations, **options))
 
 
+class _ProjectionMemo:
+    """One fixed set of root points, source regions, approaches and audit.
+
+    Keys contain two stations and at most seven XY control points. Store
+    no source meshes or generators. Full caches simply stop admitting keys.
+    """
+    def __init__(self):
+        self.projections = {}
+        self.rejected = set()
+
+
 def _search_steps(owner, corner, settings, stations, *, anchor=None, root_audit=None, root_audit_steps=None, admission=None,
-            support_width=0., minimum_radius=None, root_points=(), outward_limit=None):
+            support_width=0., minimum_radius=None, root_points=(), outward_limit=None, projection_memo=None):
     approaches = corner.first, corner.second
     preferred = corner.requested_radius if corner.requested_radius is not None else corner.radius
     if minimum_radius is not None:preferred=float(minimum_radius)
@@ -135,11 +146,19 @@ def _search_steps(owner, corner, settings, stations, *, anchor=None, root_audit=
             outward /= np.linalg.norm(outward)
             candidates=amounts
             required=0.
+            station_key = None
             if root_points:
                 axis=(last-first)/np.linalg.norm(last-first)
                 if np.min(base.first_derivative@axis)<=1e-8:
                     raise ContinuationReachError('Original width root needs a positive complete chord projection')
-                for point in root_points:
+                cached = None
+                if projection_memo is not None:
+                    station_key = np.asarray(stations, dtype=float).tobytes()
+                    projection_key = station_key, base.controls.tobytes()
+                    cached = projection_memo.projections.get(projection_key)
+                if cached is not None:
+                    required = cached
+                for point in (() if cached is not None else root_points):
                     target=float((point-first)@axis)
                     if not 0.<target<float((last-first)@axis):continue
                     low,high=0.,1.
@@ -149,6 +168,8 @@ def _search_steps(owner, corner, settings, stations, *, anchor=None, root_audit=
                         else:high=middle
                     t=.5*(low+high);bell=64.*t**3*(1.-t)**3
                     required=max(required,float((point-_evaluate(base.controls,t))@outward)/bell)
+                if station_key is not None and cached is None and len(projection_memo.projections) < 1024:
+                    projection_memo.projections[projection_key] = required
                 margin=settings.curve_tolerance
                 distances=(0.,required+margin,required+2.*margin,required+4.*margin,
                     required+8.*margin,required*1.01+margin,required*1.05+margin,required*1.1+margin)
@@ -158,6 +179,12 @@ def _search_steps(owner, corner, settings, stations, *, anchor=None, root_audit=
                 yield
                 try:
                     envelope = CurbEnvelope(base, outward, fraction*width, preferred)
+                    # The radius can change admissibility even for the same
+                    # geometry. Always certify it before reusing a rejection.
+                    if station_key is not None:
+                        audit_key = station_key, envelope.controls.tobytes()
+                        if audit_key in projection_memo.rejected:
+                            continue
                     proxy = replace(corner, stations=tuple(stations), center=None, radius=preferred,
                                     continuation=True, fit_policy='FINITE_ORIGINAL_ROOT_CURB_ENVELOPE')
                     curve = DimensionalCompositeCurb(proxy,
@@ -168,6 +195,8 @@ def _search_steps(owner, corner, settings, stations, *, anchor=None, root_audit=
                     else:
                         accepted = yield from root_audit_steps(proxy, source, settings)
                     if not accepted:
+                        if station_key is not None and len(projection_memo.rejected) < 2048:
+                            projection_memo.rejected.add(audit_key)
                         continue
                 except ContinuationReachError:
                     continue

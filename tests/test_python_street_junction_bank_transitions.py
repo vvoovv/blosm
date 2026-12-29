@@ -219,7 +219,8 @@ class JunctionBankTransitionTests(unittest.TestCase):
                        for port in baseline.ports)
         class Captured(Exception): pass
         seen = []
-        def capture(c, g, loop, data, *, maximum_slope=None):
+        def capture(resolver, loop, data):
+            c, g, maximum_slope = resolver.context, resolver.group, resolver.maximum_slope
             self.assertIs(c, context); self.assertIs(g, group)
             seen.append(maximum_slope)
             raise Captured()
@@ -228,7 +229,7 @@ class JunctionBankTransitionTests(unittest.TestCase):
             yield
             return chart
         with patch('tested_python_streets.compound_surfaces.CompoundQuadChart.build_steps', side_effect=chart_steps), \
-             patch('tested_python_streets.source_curb_conditions.apply', side_effect=capture):
+             patch.object(SourceCurbConditions, 'apply_steps', capture):
             with self.assertRaises(Captured):
                 CompoundSurfaceBuilder(context.patterns, source_heights=True,
                     maximum_slope=.37, slope_margin=7.).build(group, context)
@@ -236,7 +237,7 @@ class JunctionBankTransitionTests(unittest.TestCase):
 
     def test_unrelated_source_failure_is_never_treated_as_a_transition_candidate(self):
         context, group, baseline = fixture()
-        with patch.object(SourceCurbConditions, '_chain_rules', side_effect=ValueError('unrelated source failure')):
+        with patch.object(SourceCurbConditions, '_chain_steps', side_effect=ValueError('unrelated source failure')):
             with self.assertRaisesRegex(ValueError, '^unrelated source failure$'):
                 apply(context, group, group.loops[0], baseline, maximum_slope=.1)
 

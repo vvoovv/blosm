@@ -126,14 +126,14 @@ class CompoundChartRecoveryTests(unittest.TestCase):
         before=certify_layout(context,group,consumed)
         self.assertEqual({row['section'] for row in before['sections']},{1,2,3,4,5})
         build=CompoundQuadChart._build_steps;attempts=[]
-        def primary_failure(chart,prepared,ctx,*,require_quality):
+        def primary_failure(chart,prepared,ctx,*,require_quality,**options):
             if not chart.four_sided:
                 attempts.append('typed_primary_core')
                 raise QuadChartCoreError('No positive six-vertex direct quad core')
             attempts.append('real_fixed_rim_chart')
-            return build(chart,prepared,ctx,require_quality=require_quality)
+            return build(chart,prepared,ctx,require_quality=require_quality,**options)
         with patch.object(CompoundQuadChart,'_build_steps',primary_failure):
-            with patch.object(CompoundQuadChart,'_reflex',
+            with patch.object(CompoundQuadChart,'_reflex_steps',
                     side_effect=QuadChartCoreError('Local radial core unavailable')):
                 surface=CompoundSurfaceBuilder(context.patterns).build(group,context)
         self.assertEqual(attempts,['typed_primary_core','real_fixed_rim_chart'])

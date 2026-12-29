@@ -5,6 +5,7 @@ partitions are chosen together for adjacent tiles, so a narrow boundary cell
 does not force a dense partition through the whole island. No triangles or
 coordinate-based welding are used.
 """
+from .updates import drain_steps
 import copy
 import math
 import numpy as np
@@ -30,11 +31,15 @@ class AngularIslandTiles:
         return self.sampler._trimmed(ray, a, b, smooth, self.simplification)
 
     def _stations(self, rays, first, last, smooth):
+        return drain_steps(self._stations_steps(rays, first, last, smooth))
+
+    def _stations_steps(self, rays, first, last, smooth):
         spacing = self.source.spacing
         knots = np.unique(np.concatenate([ray.stations for ray in rays]))
         middle = .5*(knots[:-1]+knots[1:])
         result = [first]
         while result[-1]<last-1e-10:
+            yield None
             width = np.linalg.norm(rays[0](result[-1])-rays[1](result[-1]))
             step = max(.25*spacing, min(2.*spacing, 2.5*width))
             target = min(last, result[-1]+step)
@@ -53,6 +58,7 @@ class AngularIslandTiles:
             result.pop(-2)
         for _ in range(2):
             for at in range(1,len(result)-1):
+                yield None
                 choices = []
                 base = result[at]
                 for shift in (0.,-.05,.05,-.1,.1,-.2,.2,-.3,.3):
@@ -71,8 +77,12 @@ class AngularIslandTiles:
         return result
 
     def _pieces(self, rays, stations, smooth):
+        return drain_steps(self._pieces_steps(rays, stations, smooth))
+
+    def _pieces_steps(self, rays, stations, smooth):
         pieces,total = [],0
         for a,b in zip(stations,stations[1:]):
+            yield None
             top,bottom = (self._trim(ray,a,b,smooth) for ray in rays)
             width = min(np.linalg.norm(rays[0](at)-rays[1](at)) for at in (a,b))
             spacing = min(self.source.spacing,2.5*width)
@@ -126,6 +136,9 @@ class AngularIslandTiles:
         return mesh
 
     def _tile(self, rim, corners, budget):
+        return drain_steps(self._tile_steps(rim, corners, budget))
+
+    def _tile_steps(self, rim, corners, budget):
         chart = FourSidedQuadChart(self.source.patterns,maximum_ratio=8.,max_cells=budget)
         origin = rim[0]
         try:
@@ -136,11 +149,11 @@ class AngularIslandTiles:
                 mapped = self._harmonic(mapped,len(rim))
                 initial = quality(mapped)
             if not chart.accepted(initial):
-                mapped,_ = FixedRimQuality(iterations=40,power=2).improve(mapped)
+                mapped,_ = yield from FixedRimQuality(iterations=40,power=2).improve_steps(mapped)
                 if not chart.accepted(quality(mapped)):
                     raise ValueError('The local semantic atlas fails its shape limits')
         except (ValueError,np.linalg.LinAlgError):
-            alternative = chart.build(rim-origin)
+            alternative = yield from chart.build_steps(rim-origin)
             mapped,counts = alternative.mesh,alternative.metadata['rim_intervals']
         xyz = np.c_[mapped.xyz[:,:2]+origin,np.full(len(mapped.xyz),self.source.height)]
         xyz[:len(rim),:2] = rim

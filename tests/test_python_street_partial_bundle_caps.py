@@ -30,6 +30,28 @@ def bergamo_ground_ramps():
 
 
 class PartialBundleCapTests(unittest.TestCase):
+    def test_borrow_only_the_outer_bank_of_a_different_separated_road(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from tested_python_streets.bundle_partial_caps import outer_bank
+        network = bergamo_ground_ramps()
+        owner = network.bundles[0]
+        ctx = type('Context', (dict,), {})()
+        ctx.network = network
+        ctx[Key('profile', 96)] = SimpleNamespace(half=1, datum=0.)
+        ctx[Key('path', 96)] = SimpleNamespace(frame=lambda stations: (
+            np.column_stack((stations, np.zeros(len(stations)))), None, np.array([0., -1.])))
+        meta = dict(profile_half=1, terrain_stations=[2., 3., 4.])
+        ctx[Key('road', 96)] = SimpleNamespace(metadata=meta, mesh=None)
+        bank = outer_bank(ctx, owner, 96, -1, {12, 14})
+        np.testing.assert_array_equal(bank[:, 1], 1.75)
+        for side, requesting in ((1, {12, 14}), (-1, {190, 96})):
+            with self.assertRaisesRegex(ValueError, 'competing'):
+                outer_bank(ctx, owner, 96, side, requesting)
+        for key in ('composite_owner', 'facing_edge_clearance', 'transition_spans'):
+            with patch.dict(meta, {key: True}), self.assertRaisesRegex(ValueError, 'unmodified'):
+                outer_bank(ctx, owner, 96, -1, {12, 14})
+
     def test_conservative_dependencies_include_an_unselected_clipped_branch(self):
         network = bergamo_ground_ramps()
         network = replace(network, sections=tuple(replace(s, selection_ends=(1,)) if s.id == 95 else s

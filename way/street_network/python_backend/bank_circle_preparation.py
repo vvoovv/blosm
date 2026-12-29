@@ -8,7 +8,7 @@ import numpy as np
 from .bank_circle_contacts import BankCircleFillet, ContactSampling, OriginalCornerArc
 from .compound_ports import CompoundPortPlanner
 from .compounds import RimSegment, SampledFootprint, rim_label
-from .cycle_dimensional_retry import certify_layout
+from .cycle_dimensional_retry import certify_layout, certify_layout_steps
 from .displaced_corner_authority import original_parent_corner
 from .finite_free_caps import PreparedCapCurb
 from .intersections import Approach
@@ -201,6 +201,11 @@ def validate(group):
 
 
 def insert(planner, original, proposal, visible):
+    from .updates import drain_steps
+    return drain_steps(insert_steps(planner, original, proposal, visible))
+
+
+def insert_steps(planner, original, proposal, visible):
     context = planner.context
     settings = context.network.settings
     tolerance = min(.001, .05*settings.curve_tolerance)
@@ -257,12 +262,12 @@ def insert(planner, original, proposal, visible):
     consumed = {claim.section_id for claim in group.claims}
     validate(group)
     _topology(original, group, tolerance)
-    certify_layout(context, group, consumed)
+    yield from certify_layout_steps(context, group, consumed)
     sampler = AnalyticalBoundarySampler(tolerance=settings.curve_tolerance, spacing=settings.spacing, max_samples=20000)
     group = sampler.build(group)
     validate(group)
     _topology(original, group, tolerance)
-    physical.source_cycle_full_width_proof = certify_layout(context, group, consumed)
+    physical.source_cycle_full_width_proof = yield from certify_layout_steps(context, group, consumed)
     expected, actual = _mouth_points(original), _mouth_points(group)
     if (actual.keys() != expected.keys() or any(not np.array_equal(xy,actual[k]) for k,xy in expected.items())
             or CompoundPortPlanner.incomplete_ports(group) or group.members != original.members
@@ -316,7 +321,7 @@ def recover_steps(reconciler, failure):
         visible = visible_corner(context,current,proposal)
         if visible is None:
             raise SourceBankReconciliationError('The surviving bank fits changed the original circular parent')
-        current = insert(planner,current,proposal,visible)
+        current = yield from insert_steps(planner,current,proposal,visible)
         used.add(_key(proposal))
     current.physical_layout.source_bank_reconciliation = dict(
         policy=SOURCE_BANK_POLICY, records=[_record(p,fit) for p,fit in fits], proofs=proofs,

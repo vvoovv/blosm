@@ -74,7 +74,7 @@ class RetainedWidthTests(unittest.TestCase):
     def test_unavailable_certificate_is_not_an_actual_width_clipping_trigger(self):
         context,group,layouts=fixture()
         ports=CompoundPortPlanner(context,context.network.intersections,layouts)
-        with patch('tested_python_streets.source_strip_containment.certify',
+        with patch('tested_python_streets.source_strip_containment.certify_steps',
                 side_effect=ValueError('Complete source-strip proof exceeds its finite cell budget')):
             with self.assertRaisesRegex(ValueError,'finite cell budget'):
                 ports.incomplete_source_widths(group)

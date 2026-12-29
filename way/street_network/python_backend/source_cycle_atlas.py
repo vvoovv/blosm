@@ -6,6 +6,7 @@ quality independently qualify each candidate before height construction.
 """
 import numpy as np
 from .model import Key
+from .updates import drain_steps
 from .routes import Route
 from .physical_hole_cuts import PhysicalHoleCuts
 from .partition import CompoundPartitioner,CompoundQuadChart,QuadChartGradingError
@@ -96,12 +97,15 @@ class SourceCycleEnergyChart(EnergySourceNormalChart):
         return result,dict(correction,source_normal_energy_recovery=details)
 
     def recover_separator_attachment(self,mesh,refs,guides,previous,refinements):
+        return drain_steps(self.recover_separator_attachment_steps(mesh, refs, guides, previous, refinements))
+
+    def recover_separator_attachment_steps(self, mesh, refs, guides, previous, refinements):
         # Only obsolete interior guides are released. All actual physical rim
         # coordinates and IDs are mandatory fixed data of the general solver.
         parent=EnergySourceNormalChart(self.patterns,spacing=self.spacing,
             max_cells=self.max_cells,quality_iterations=300)
         fixed={key:(ids.copy(),mesh.xyz[ids].copy()) for key,ids in mesh.seams.items()}
-        result,correction=parent._correct(mesh,retry_rotations=True)
+        result, correction = yield from parent._correct_steps(mesh, retry_rotations=True)
         for key,(ids,xyz) in fixed.items():
             if not np.array_equal(result.seams[key],ids) or not np.array_equal(result.xyz[ids],xyz):
                 raise ValueError('Source attachment correction changed its physical rim')
@@ -116,33 +120,61 @@ class SourceCycleEnergyChart(EnergySourceNormalChart):
                 physical=physical,stored=stored,energy=parent.energy_recoveries))
 
 
-def build(parent,group,context,previous):
+class _FirstCorridorChart(SourceCycleEnergyChart):
+    """Let the partitioner repair conflicting fixed edges before energy retries."""
+    def _correct_steps(self, mesh, *, retry_rotations=False):
+        if mesh.material == 'pavement' and len(mesh.seams) >= 3:
+            return (yield from CompoundQuadChart._correct_steps(
+                self, mesh, retry_rotations=retry_rotations))
+        return (yield from super()._correct_steps(mesh, retry_rotations=retry_rotations))
+
+
+def build(parent, group, context, previous):
+    return drain_steps(build_steps(parent, group, context, previous))
+
+
+def build_steps(parent, group, context, previous, *, first_only=False):
     if not eligible(group,context):
         raise ValueError('Original-corridor atlas needs a complete unbundled source-cycle width proof')
     sources={claim.section_id for claim in group.claims}
     before=certify_layout(context,group,sources)
-    selected=sorted(sources,key=lambda sid:(-context[Key('path',sid)].length,sid))[:3]
+    count = 1 if first_only else 3
+    chart_type = _FirstCorridorChart if first_only else SourceCycleEnergyChart
+    selected=sorted(sources,key=lambda sid:(-context[Key('path',sid)].length,sid))[:count]
     failures=[]
     # Keep every unchanged corridor attempt first. Only their complete failure
     # admits one bounded cut-phase alternative on those same three sources.
-    for near_fraction in (0., .125):
+    for near_fraction in ((0.,) if first_only else (0., .125)):
         for sid in selected:
             policy=OriginalCorridorCuts(sid,spacing=parent.spacing,source_corridors=True,
                 hole_bridges=True,computational_extensions=True,near_endpoint_fraction=near_fraction)
-            chart=SourceCycleEnergyChart(parent.patterns,spacing=parent.spacing,max_cells=parent.max_cells,
+            chart=chart_type(parent.patterns,spacing=parent.spacing,max_cells=parent.max_cells,
                 quality_iterations=min(100,parent.quality_iterations),four_sided=True,recover_grass=True,
                 partitioner=CompoundPartitioner(policy=policy,require_visibility=False))
             try:
-                result=chart.build(group,context)
+                result = yield from chart.build_steps(group, context)
                 proof=certify_layout(context,result.partition.group,sources)
                 meshes=(result.mesh,*(hole.mesh for hole in result.holes.values()))
                 if sum(len(mesh.quads) for mesh in meshes)>parent.max_cells:
                     raise ValueError('Original-corridor atlas exceeds the unchanged compound cell budget')
                 checks=[]
-                for mesh in meshes:
-                    mesh.validate();physical=quality(mesh)
-                    published=mesh.with_positions(publication_coordinates(mesh.xyz,1.,physical=True))
-                    published.validate();stored=quality(published)
+                remaining = parent.max_cells - sum(len(mesh.quads) for mesh in meshes)
+                parts = ((None, result.mesh), *((hole, hole.mesh) for hole in result.holes.values()))
+                for hole, mesh in parts:
+                    physical = quality(mesh)
+                    stored = quality(mesh.with_positions(publication_coordinates(mesh.xyz, 1., physical=True)))
+                    if (hole is not None and max(physical['maximum_edge_ratio'], stored['maximum_edge_ratio']) <= 8.
+                            and min(physical['minimum_corner_sine'], stored['minimum_corner_sine']) < .03):
+                        repair = CompoundQuadChart(parent.patterns, max_cells=len(mesh.quads) + remaining)
+                        graded, details = yield from repair._repair_positive_candidate_steps(mesh)
+                        if any(not np.array_equal(graded.xyz[graded.seams[key]], mesh.xyz[ids])
+                               for key, ids in mesh.seams.items()):
+                            raise ValueError('Original-corridor island grading changed its shared rim')
+                        remaining -= len(graded.quads) - len(mesh.quads)
+                        hole.mesh = mesh = graded
+                        physical, stored = details['quality'], details['stored_quality']
+                        hole.metadata = dict(hole.metadata, quality=physical, stored_quality=stored,
+                                             fixed_rim_angle_repair=details)
                     if (max(physical['maximum_edge_ratio'],stored['maximum_edge_ratio'])>8.
                             or min(physical['minimum_corner_sine'],stored['minimum_corner_sine'])<.03):
                         raise ValueError('Original-corridor atlas fails unchanged physical or stored quad quality')
@@ -151,9 +183,10 @@ def build(parent,group,context,previous):
                 row=dict(original_section=sid,reason=str(failure))
                 if near_fraction:row['near_endpoint_fraction']=near_fraction
                 failures.append(row);continue
-            result.metadata=dict(result.metadata,physical_hole_partition=True,source_corridors=True,
+            total_quads = parent.max_cells - remaining
+            result.metadata=dict(result.metadata,total_quads=total_quads,physical_hole_partition=True,source_corridors=True,
                 source_hole_bridges=True,source_width_visibility=proof,
-                original_source_cycle_atlas=dict(original_corridor=sid,maximum_corridor_attempts=3,
+                original_source_cycle_atlas=dict(original_corridor=sid,maximum_corridor_attempts=count,
                     source_length=context[Key('path',sid)].length,all_physical_source_claims_preserved=True,
                     lateral_grouping_inferred=False,physical_boundary_changed=False,
                     original_width_proof=before,final_width_proof=proof,stored_checks=checks,

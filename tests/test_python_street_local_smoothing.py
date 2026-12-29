@@ -22,6 +22,30 @@ def courtyard():
 
 
 class LocalSmoothingTests(unittest.TestCase):
+    def test_short_internal_link_localizes_both_tangents_without_dropping_a_control(self):
+        source = np.array(((854.651855, 74.342514), (848.201355, 179.917206),
+                           (848.542725, 181.720612), (847.626587, 203.694977),
+                           (846.942017, 216.207214), (843.382446, 281.729462)))
+        for reverse, scale, angle in ((False, 1., 0.), (True, .5, .61), (False, 2., -1.7)):
+            with self.subTest(reverse=reverse, scale=scale):
+                c, s = np.cos(angle), np.sin(angle)
+                xy = (source[::-1] if reverse else source) @ np.array(((c, s), (-s, c))) * scale
+                street = Section(39, 18, tuple((x, y, 0.) for x, y in xy), width=10.8*scale)
+                curve = Path(street, tolerance=.005*scale)
+                self.assertIsNotNone(curve.anchor_run)
+                self.assertIsNone(curve.coalescing)
+                self.assertIsNone(curve.alignment_fallback)
+                self.assertIs(curve.section, street)
+                np.testing.assert_array_equal(curve.source_points, xy)
+                p = curve.jet(curve.knots)[0]
+                self.assertTrue(np.all(np.linalg.norm(xy[:, None]-p, axis=2).min(axis=1) < 1e-8))
+                samples = curve.point(np.linspace(0., curve.length, 4001))
+                self.assertLess(float(distance_to_polyline(samples, street.points).max()), .31*scale)
+                self.assertLessEqual(1.5*curve.curvature_bound*street.width*.5, 1.)
+                for end, delta in ((0, xy[1]-xy[0]), (-1, xy[-1]-xy[-2])):
+                    np.testing.assert_allclose(curve.jet(curve.knots[end])[1],
+                                               delta/np.linalg.norm(delta), atol=1e-10)
+
     def test_short_jog_does_not_bow_the_adjoining_long_straight(self):
         source = np.array(((0., 0., 0.), (80., 0., 0.), (92., 10., 0.), (120., 10., 0.)))
         for scale in (.5, 1., 10.):

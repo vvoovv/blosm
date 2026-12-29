@@ -99,7 +99,7 @@ def _graded_face(boundary,patterns,max_cells,center):
     return drain_steps(_graded_face_steps(boundary,patterns,max_cells,center))
 
 
-def _graded_face_steps(boundary,patterns,max_cells,center):
+def _graded_face_steps(boundary,patterns,max_cells,center,*,sparse=False,repair_rounding=False):
     """Separate immutable unequal corner edges before local shape repair.
 
     A quad containing two fixed boundary edges with ratio above eight cannot
@@ -121,8 +121,12 @@ def _graded_face_steps(boundary,patterns,max_cells,center):
     if limit<4:raise ValueError('Prescribed local grading exceeds its finite cell budget')
     lengths=np.linalg.norm(np.roll(boundary,-1,axis=0)-boundary,axis=1)
     count=len(boundary);best=None
-    for factor in (1.,1.5,2.,.75,.5):
-        for rings in (1,2,3):
+    # One ring only in speculative mode. A split prefix can reserve extra
+    # rounding margin on its assembled cells without rotations or refinement.
+    if sparse:
+        limit = min(limit, 16)
+    for factor in ((1., .5) if sparse else (1.,1.5,2.,.75,.5)):
+        for rings in ((1,) if sparse else (1,2,3)):
             yield
             p=boundary.copy();points=list(p);faces=[]
             try:
@@ -143,8 +147,10 @@ def _graded_face_steps(boundary,patterns,max_cells,center):
                 candidate=Mesh(np.column_stack((points,np.zeros(len(points)))),np.asarray(faces),
                     seams={0:np.arange(count,dtype=np.int32)})
                 candidate.validate()
-                correction=QuadShapeCorrection(max_cells=limit,max_iterations=500)
+                correction=QuadShapeCorrection(max_cells=limit,max_iterations=64 if sparse else 500)
                 candidate,details=yield from correction.improve_steps(candidate)
+                if sparse and not details['qualified']:
+                    continue
                 if not details['qualified']:
                     candidate,_=yield from QuadEdgeRotations(max_cells=limit).improve_steps(candidate,FixedRimQuality(iterations=100))
                     candidate,details=yield from QuadShapeCorrection(max_cells=limit,max_iterations=1000).improve_steps(candidate)
@@ -157,15 +163,19 @@ def _graded_face_steps(boundary,patterns,max_cells,center):
                         raise ValueError('Local prescribed grading changed its original face rim')
                     world=candidate.xyz.copy();world[:,:2]+=origin;world[:count,:2]=original
                     _,stored,_=correction.evaluate(world[:,:2].astype(np.float32).astype(float),candidate.quads)
+                    if sparse and not repair_rounding and not correction.qualified(stored):
+                        continue
                     if not correction.qualified(stored):
                         # Reserve numerical room only when the actual stored
                         # coordinates need it. The final limits remain 8/.03.
-                        candidate,_=yield from QuadShapeCorrection(max_cells=limit,max_iterations=1500,
+                        candidate,_=yield from QuadShapeCorrection(max_cells=limit,max_iterations=64 if sparse else 1500,
                             maximum_ratio=7.6,target_ratio=7.4).improve_steps(candidate)
                         world=candidate.xyz.copy();world[:,:2]+=origin;world[:count,:2]=original
                         _,stored,_=correction.evaluate(world[:,:2].astype(np.float32).astype(float),candidate.quads)
                     if correction.qualified(stored):
                         _,report,_=correction.evaluate(candidate.xyz[:,:2],candidate.quads)
+                        if sparse and not correction.qualified(report):
+                            continue
                         candidate.xyz=world
                         return candidate,dict(radial_collars=rings,collar_factor=factor,quality=report,
                             stored_quality=stored)
@@ -267,6 +277,24 @@ def _propagate(mesh,incidence,insertions):
 
 
 def refine(mesh,refs,group,patterns,requested_CCW_hole_boundaries,*,max_cells=50000,max_insertions=20000,tolerance=1e-7):
+    return drain_steps(refine_steps(mesh, refs, group, patterns, requested_CCW_hole_boundaries,
+        max_cells=max_cells, max_insertions=max_insertions, tolerance=tolerance))
+
+
+def _add_plain_run(assembly, mesh, quads, order, pattern):
+    """Keep scalar first-occurrence numbering, including the template corner order."""
+    nodes = quads[:, order]
+    values, first, inverse = np.unique(nodes.ravel(), return_index=True, return_inverse=True)
+    permutation = np.argsort(first)
+    ids = values[permutation]
+    rank = np.empty_like(permutation)
+    rank[permutation] = np.arange(len(ids))
+    local = rank[inverse.ravel()].reshape(nodes.shape)
+    faces = local[:, pattern.quads].reshape(-1, 4)
+    assembly.add(mesh.xyz[ids], faces, [('vertex', int(i)) for i in ids])
+
+
+def refine_steps(mesh,refs,group,patterns,requested_CCW_hole_boundaries,*,max_cells=50000,max_insertions=20000,tolerance=1e-7):
     """Return (mesh, boundary_refs, old_vertex_map, construction_metadata).
 
     Requested CCW hole rims include every old CW pavement rim point byte-exact.
@@ -284,8 +312,11 @@ def refine(mesh,refs,group,patterns,requested_CCW_hole_boundaries,*,max_cells=50
     if len(mesh.quads)>max_cells or len(np.unique(mesh.quads))!=len(mesh.xyz):
         raise ValueError('Prescribed refinement needs a bounded mesh with no unused vertices')
     incidence={}
-    for face,quad in enumerate(mesh.quads):
-        for a,b in zip(quad,np.roll(quad,-1)):incidence.setdefault(_edge(a,b),[]).append(face)
+    quads = mesh.quads.tolist()
+    for face,quad in enumerate(quads):
+        if face % 256 == 0:
+            yield
+        for a,b in zip(quad, (*quad[1:], quad[0])):incidence.setdefault(_edge(a,b),[]).append(face)
     if any(len(faces) not in (1,2) for faces in incidence.values()):
         raise ValueError('Prescribed refinement requires manifold edge incidence')
     declared={_edge(a,b) for ids in mesh.seams.values() for a,b in zip(ids,np.roll(ids,-1))}
@@ -297,13 +328,33 @@ def refine(mesh,refs,group,patterns,requested_CCW_hole_boundaries,*,max_cells=50
     if sum(map(len,insertions.values()))>max_insertions:
         raise ValueError('Prescribed refinement exceeds its finite edge-insertion budget')
     atlases=[];total=0;refined_faces=[]
-    for fi,quad in enumerate(mesh.quads):
-        counts=tuple(1+len(insertions.get(_edge(a,b),())) for a,b in zip(quad,np.roll(quad,-1)))
+    for fi,quad in enumerate(quads):
+        if fi % 256 == 0:
+            yield
+        counts=tuple(1+len(insertions.get(_edge(a,b),())) for a,b in zip(quad, (*quad[1:], quad[0])))
         if any(count>1 for count in counts):refined_faces.append(fi)
         pattern=_template(patterns,counts);atlases.append(pattern);total+=len(pattern.quads)
         if total>max_cells:raise ValueError('Prescribed refinement exceeds its finite cell budget')
     assembly=Assembler();uv_layers={name:[] for name in mesh.uv_layers};local_grading=[];refined_set=set(refined_faces)
+    # Most cells need no edge split. Use the template's actual corner
+    # order so original vertex IDs and the face stream stay reproducible.
+    corners = {(0., 0.): 0, (1., 0.): 1, (1., 1.): 2, (0., 1.): 3}
+    plain_order = None
+    run_end = 0
     for fi,(quad,pattern) in enumerate(zip(mesh.quads,atlases)):
+        if fi % 64 == 0:
+            yield
+        if fi not in refined_set and not mesh.uv_layers:
+            if plain_order is None:
+                plain_order = np.array([corners[tuple(uv)] for uv in pattern.uv])
+            if fi < run_end:
+                continue
+            run_end = fi + 1
+            while (run_end < min(fi + 256, len(atlases)) and run_end not in refined_set
+                   and atlases[run_end] is pattern):
+                run_end += 1
+            _add_plain_run(assembly, mesh, mesh.quads[fi:run_end], plain_order, pattern)
+            continue
         u,v=pattern.uv.T;p=mesh.xyz[quad]
         curves=[];fractions=[];side_fractions=[]
         for side,(a,b) in enumerate(zip(quad,np.roll(quad,-1))):
@@ -348,7 +399,7 @@ def refine(mesh,refs,group,patterns,requested_CCW_hole_boundaries,*,max_cells=50
                 ids=[patterns.boundary(pattern,s) for s in range(4)]
                 trace=np.r_[ids[0][:-1],ids[1][:-1],ids[2][::-1][:-1],ids[3][::-1][:-1]]
                 rim=xyz[trace].copy()
-                try:graded,details=_graded_face(rim[:,:2],patterns,max_cells-total+len(faces),np.mean(p[:,:2],axis=0))
+                try:graded,details=yield from _graded_face_steps(rim[:,:2],patterns,max_cells-total+len(faces),np.mean(p[:,:2],axis=0))
                 except ValueError as failure:raise ValueError(f'Prescribed source face {fi}: {failure}') from failure
                 total+=len(graded.quads)-len(faces)
                 if total>max_cells:raise ValueError('Prescribed refinement exceeds its finite cell budget')
@@ -394,7 +445,7 @@ def refine(mesh,refs,group,patterns,requested_CCW_hole_boundaries,*,max_cells=50
     _,stored_quality,_=QuadShapeCorrection().evaluate(output.xyz[:,:2].astype(np.float32).astype(float),output.quads)
     if not np.array_equal(output.xyz[mapping],mesh.xyz):raise ValueError('Prescribed refinement moved an original source vertex')
     affected={int(v) for fi in refined_faces for v in mesh.quads[fi]}
-    local={int(v) for quad in mesh.quads if affected.intersection(map(int,quad)) for v in quad}
+    local={v for quad in quads if affected.intersection(quad) for v in quad}
     return output,updated,mapping,dict(construction='prescribed finite-hole chords with conforming direct quad templates',
         requested_boundary_vertices=requested_count,propagated_interior_edges=propagated,
         dual_components=components,quads=len(output.quads),original_vertices_exact=True,

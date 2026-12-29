@@ -579,8 +579,8 @@ def source_cycle_group_steps(planner,members,consumed,internal,owners,seams,*,re
                 if label.kind=='mouth':exposed[span.owner]+=label.first-label.last
         missing=[i for i,source in enumerate(ports) if abs(exposed[source.region.owner]-1.)>1e-8]
         if not missing:
-            from .source_mouth_clearance import advance_past_overlap
-            advanced,records=advance_past_overlap(planner,approaches,outward,ports,sources,partitions,members,
+            from .source_mouth_clearance import advance_past_overlap_steps
+            advanced,records=yield from advance_past_overlap_steps(planner,approaches,outward,ports,sources,partitions,members,
                 max_candidates=4096-finite_profile_candidates)
             if not records:break
             if attempt==63:
@@ -600,13 +600,13 @@ def source_cycle_group_steps(planner,members,consumed,internal,owners,seams,*,re
                 outward,records=advance(planner,approaches,outward,missing,ports,sources,partitions,members,
                     max_candidates=4096-finite_profile_candidates,full_source_exclusion=attempt>=32)
             except FiniteProfileUnavailable:
-                from .source_mouth_clearance import advance_past_overlap
+                from .source_mouth_clearance import advance_past_overlap_steps
                 try:
                     # An actually owned prefix can cover every remaining cut
                     # on another original road. Only its proven finite-end
                     # neighbor may expand this pool; proof-only future strips
                     # and returned alternative stations cannot authorize it.
-                    advance_past_overlap(planner,[approaches[i] for i in missing],
+                    yield from advance_past_overlap_steps(planner,[approaches[i] for i in missing],
                         [outward[i] for i in missing],[ports[i] for i in missing],sources,
                         partitions,members,max_candidates=0)
                 except CompoundExpansionRequired:
@@ -782,8 +782,8 @@ def source_cycle_group_steps(planner,members,consumed,internal,owners,seams,*,re
         certify_thin_median(corners,sources,loops)
     if CompoundPortPlanner.incomplete_ports(group):
         raise ValueError('Source-cycle union clips an original incoming profile')
-    CompoundPortPlanner(planner.context,tuple(planner.sites.values()),{}).check_support(consumed,loops[0])
-    if paired or separated_terminals or covered_partial or retry_dimensional or retry_roots or retry_support or retry_median or retry_inner or finite_profile_search or source_mouth_clearance or any(hasattr(c,'source_contact_walks') for c in corners):
+    yield from CompoundPortPlanner(planner.context,tuple(planner.sites.values()),{}).check_support_steps(consumed,loops[0])
+    if paired or separated_terminals or covered_partial or retry_dimensional or retry_roots or retry_support or retry_median or retry_inner or retry_owned_connectors or finite_profile_search or source_mouth_clearance or any(hasattr(c,'source_contact_walks') for c in corners):
         from .cycle_dimensional_retry import certify_layout_steps
         physical.source_cycle_full_width_proof=yield from certify_layout_steps(planner.context,group,consumed)
     if paired and len(group.loops)==1:
@@ -804,13 +804,15 @@ def source_cycle_group_steps(planner,members,consumed,internal,owners,seams,*,re
             reservation=reserve(planner,failure.group,failure.proposal)
             if reservation is None or any(r.token == reservation.token for r in retry_owned_connectors):
                 raise
-    if reservation is not None:
+    def retry_connector(reservation):
         if len(retry_owned_connectors)>=16:
             raise ValueError('Source-cycle owned connector repair exceeds its finite reservation budget')
-        return (yield from source_cycle_group_steps(planner,members,consumed,internal,owners,seams,
+        return source_cycle_group_steps(planner,members,consumed,internal,owners,seams,
             retry_internal=retry_internal,retry_dimensional=retry_dimensional,retry_roots=retry_roots,
             retry_support=retry_support,retry_median=retry_median,retry_inner=retry_inner,
-            retry_owned_connectors=(*retry_owned_connectors,reservation)))
+            retry_owned_connectors=(*retry_owned_connectors,reservation))
+    if reservation is not None:
+        return (yield from retry_connector(reservation))
     from .source_parent_chain_fillets import reconcile as reconcile_parent_chains,validate as validate_parent_chains
     yield
     group=reconcile_parent_chains(planner,group)
@@ -826,6 +828,16 @@ def source_cycle_group_steps(planner,members,consumed,internal,owners,seams,*,re
     from .exposed_bank_joins import reconcile_steps as reconcile_bank_joins
     yield
     group=yield from reconcile_bank_joins(planner,group)
+    from .source_owned_connector_fillets import reserve_clipped_pair
+    reservation=reserve_clipped_pair(planner,group,retry_owned_connectors)
+    if reservation is not None:
+        return (yield from retry_connector(reservation))
+    from .dimensional_bank_joins import reconcile_steps as reconcile_dimensional_banks
+    from .island_bank_joins import reconcile_steps as reconcile_island_banks
+    yield
+    group = yield from reconcile_dimensional_banks(planner, group)
+    yield
+    group = yield from reconcile_island_banks(planner, group)
     from .bank_circle_preparation import validate as validate_bank_circles
     validate_bank_circles(group)
     from .successor_bank_contacts import validate_exposure

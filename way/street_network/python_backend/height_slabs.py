@@ -47,16 +47,26 @@ class _PreparedSlabs:
         self.groups=face_colors(source.vertices,fixed,max_colors)
         self.corrections=np.zeros_like(source.coefficients)
 
-    def sweep(self, heights):
+    def sweep(self, heights, *, vertices=None, corrections=None, bounds=None):
+        """A local trial remaps vertices and owns its uncommitted corrections."""
         source=self.source
+        if vertices is None:
+            vertices = source.vertices
+        if corrections is None:
+            corrections = self.corrections
         for group in self.groups:
-            ids=source.vertices[group]
+            ids=vertices[group]
             free=self.free[group]
-            trial=heights[ids]+self.corrections[group]
+            trial=heights[ids]+corrections[group]
             value=np.einsum('ij,ij->i',source.coefficients[group],trial)
             delta=np.clip(value,-source.limits[group],source.limits[group])-value
             step=np.divide(delta,self.norm2[group],out=np.zeros_like(delta),where=self.norm2[group] > 1e-24)
             projected=trial+step[:,None]*self.movable[group]
             projected[~free]=self.constant[group][~free]
-            self.corrections[group]=(trial-projected)*free
+            corrections[group]=(trial-projected)*free
             heights[ids]=projected
+            if bounds is not None:
+                low, high = bounds
+                # Rows of a colour can share only fixed vertices.
+                low[ids] = np.minimum(low[ids], projected)
+                high[ids] = np.maximum(high[ids], projected)

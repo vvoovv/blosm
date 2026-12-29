@@ -89,11 +89,17 @@ class CompoundGroup:
                      if not getattr(source.region, 'boundary_only', False))
 
 
+from .updates import drain_steps
+
+
 class CompoundPlanner:
     def __init__(self, union=None):
         self.union = RegionUnion() if union is None else union
 
     def build(self, layouts):
+        return drain_steps(self.build_steps(layouts))
+
+    def build_steps(self, layouts):
         """Group actual sites by overlapping intervals on original Sections.
 
         Compatible two-ended seams are already accounted for by Route.trims.
@@ -129,10 +135,42 @@ class CompoundPlanner:
         for members in groups.values():
             if len(members) < 2:
                 continue
-            footprints = tuple(sample_footprint(key, layouts[key]) for key in members)
-            loops = self.union.build(footprint.region for footprint in footprints)
+            footprints = []
+            for key in members:
+                yield
+                footprints.append(sample_footprint(key, layouts[key]))
+            footprints = tuple(footprints)
+            loops = yield from self.union.build_steps(footprint.region for footprint in footprints)
             if sum(not loop.hole for loop in loops) != 1:
                 raise ValueError('Overlapping source claims do not form one connected compound footprint')
             result.append(CompoundGroup(tuple(members), tuple(c for c in claims if c.first_owner in members),
                                         footprints, loops))
         return tuple(result)
+
+
+def incomplete_ports(group):
+    """Inspect the same physical boundary that sampling will consume."""
+    sources = {p.region.owner: p for p in group.footprints}
+    for loop in group.loops:
+        labels = [rim_label(span, sources) for span in loop.spans]
+        for i, span in enumerate(loop.spans):
+            previous = loop.spans[i - 1]
+            if previous.owner != span.owner and (
+                    labels[i - 1].kind == 'mouth' or labels[i].kind == 'mouth'):
+                return True
+        tokens = [(span.owner, label.index) if label.kind == 'mouth' else None
+                  for span, label in zip(loop.spans, labels)]
+        for i, token in enumerate(tokens):
+            if token is None or token == tokens[i - 1]:
+                continue
+            last = i
+            for _ in range(len(tokens)):
+                at = (last + 1) % len(tokens)
+                if tokens[at] != token:
+                    break
+                last = at
+            else:
+                return True
+            if abs(labels[i].first - 1.) > 1e-8 or abs(labels[last].last) > 1e-8:
+                return True
+    return False

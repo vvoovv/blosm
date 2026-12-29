@@ -3,7 +3,7 @@
 These are inputs to the forthcoming compound surface provider, not an accepted
 surface. Internal, consumed junction mouths impose no phantom height seam.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import comb
 import numpy as np
 from .paths import right
@@ -120,6 +120,9 @@ class BoundaryData:
     datum: float
     ceiling: float
     hole: bool
+    # One-sided physical heights before any vertex-level port overrides.
+    # A replaced rule tuple invalidates the table, even at identical XY.
+    _endpoint_table: tuple | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     def edge_samples(self, index, t):
         """Sample a retained chord and its unexaggerated boundary condition."""
@@ -127,6 +130,28 @@ class BoundaryData:
         a, b = self.xy[index], self.xy[(index + 1) % len(self.xy)]
         height, gradient = self.rules[index].sample(t)
         return a + t[..., None] * (b - a), height, gradient
+
+
+def edge_height(data, index, fraction, *, raw=False):
+    """Scalar height for an owned edge. Interior and jet queries retain their rules."""
+    table = getattr(data, '_endpoint_table', None)
+    if table is not None and table[0] is data.rules and (fraction == 0. or fraction == 1.):
+        value = table[1][int(fraction), index]
+        if np.isfinite(value):
+            return value
+    if raw:
+        return data.rules[index].sample(fraction)[0]
+    return data.edge_samples(index, fraction)[1]
+
+
+def native_profile_edge(rule):
+    if type(rule) is not ProfileEdge:
+        return False
+    from .intersections import Approach
+    from .profiles import Crown
+    arm = rule.approach
+    return (type(arm) is Approach and type(arm.profile) is Crown
+            and not any(name in vars(arm) for name in ('frame', 'point', 'jet', 'physical_gradient')))
 
 
 class BoundaryConditions:
@@ -161,6 +186,7 @@ class BoundaryConditions:
             parameters.append((label.first, label.last))
         count = len(loop.xy)
         rules, ports = [None] * count, []
+        native = {}
         starts = [i for i in range(count) if tokens[i] is not None and tokens[i] != tokens[i - 1]]
         if not starts:
             if not loop.hole:
@@ -189,6 +215,30 @@ class BoundaryConditions:
                 first_alias = aliases[0]
                 sid, end = first_alias.endpoint.section_id, first_alias.endpoint.end
                 ports.append(Port(owner, side, sid, end, first_alias.station, tuple(indices), tuple(values), aliases))
+            # Only exact native endpoints agree with the explicit 0/1
+            # samples below. A tolerated partition discrepancy still needs
+            # the original scalar checks.
+            for port in ports:
+                if (port.outward_u[0] == 1. and port.outward_u[-1] == 0.
+                        and native_profile_edge(rules[port.vertices[0]])):
+                    layout = layouts[port.owner]
+                    arm = layout.approaches[port.approach_index]
+                    station = layout.outward_stations[port.approach_index]
+                    q = 2.*np.asarray(port.outward_u) - 1.
+                    try:
+                        native[id(port)] = arm.profile.datum + arm.profile.value(q), _profile_gradient(arm, station, q)
+                    except (ArithmeticError, ValueError):
+                        native.clear()
+                        break
+
+            def contact(port, arm, u):
+                if id(port) in native:
+                    z, g = native[id(port)]
+                    at = 0 if u == 1. else -1
+                    return z[at], g[at]
+                station = layouts[port.owner].outward_stations[port.approach_index]
+                return ProfileEdge(arm, station, u, u).sample(0.)
+
             for current, next_port in zip(ports, (*ports[1:], ports[0])):
                 first, last = current.vertices[-1], next_port.vertices[0]
                 indices, index = [first], first
@@ -208,8 +258,8 @@ class BoundaryConditions:
                 tangent = vectors / lengths[:, None]
                 a = layouts[current.owner].approaches[current.approach_index]
                 b = layouts[next_port.owner].approaches[next_port.approach_index]
-                za, ga = ProfileEdge(a, layouts[current.owner].outward_stations[current.approach_index], 0., 0.).sample(0.)
-                zb, gb = ProfileEdge(b, layouts[next_port.owner].outward_stations[next_port.approach_index], 1., 1.).sample(0.)
+                za, ga = contact(current, a, 0.)
+                zb, gb = contact(next_port, b, 1.)
                 ka, kb = float(ga @ -right(tangent[0])), float(gb @ -right(tangent[-1]))
                 if min(ka, kb) < -1e-7:
                     raise ValueError('Compound curb does not face the incoming profile interior')
@@ -218,11 +268,29 @@ class BoundaryConditions:
                         float(stations[j]), float(stations[j + 1]), tuple(tangent[j]))
         if any(rule is None for rule in rules):
             raise ValueError('Compound boundary has an unassigned height condition')
-        heights, gradients = zip(*(rule.sample(0.) for rule in rules))
-        heights, gradients = np.asarray(heights), np.asarray(gradients)
+        # Only skip an identical native sample that the port calculation
+        # below replaces. A tolerated partition discrepancy still needs
+        # the original scalar frame check at the edge's own parameter.
+        covered = {i for port in ports for i, u in zip(port.vertices[:-1], port.outward_u)
+                   if native_profile_edge(rules[i]) and rules[i].first_u == u}
+        heights, gradients = np.zeros(count), np.zeros((count, 2))
+        for i, rule in enumerate(rules):
+            if i in covered:
+                continue
+            if (type(rule) is CurbEdge and rule.first_height == rule.last_height
+                    and rule.first_slope == rule.last_slope
+                    and 0. <= rule.first_station < rule.last_station <= rule.length < np.inf):
+                x, y = rule.tangent
+                heights[i] = rule.first_height
+                gradients[i] = -rule.first_slope*y, rule.first_slope*x
+            else:
+                heights[i], gradients[i] = rule.sample(0.)
         # Port values and physical tangent planes remain authoritative, including
         # the final vertex where the outgoing edge belongs to the curb chain.
         for port in ports:
+            if id(port) in native:
+                heights[list(port.vertices)], gradients[list(port.vertices)] = native[id(port)]
+                continue
             approach = layouts[port.owner].approaches[port.approach_index]
             distance = layouts[port.owner].outward_stations[port.approach_index]
             q = 2. * np.asarray(port.outward_u) - 1.

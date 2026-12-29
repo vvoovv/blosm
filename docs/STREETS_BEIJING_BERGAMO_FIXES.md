@@ -13,6 +13,1124 @@ classes, without weakening mesh validation or substituting hand-edited examples.
 The starting evidence is the [GitHub audit](STREETS_GITHUB_ISSUE_AUDIT.md) and
 [large-area import assessment](STREETS_PROGRESSIVE_LARGE_AREA_TEST.md).
 
+## December 2 recovery and validation results
+
+Replaying Bergamo junction 483 with cooperative banded-grass recovery reduced
+the longest uninterrupted advance from 593.730 s to 16.070 s. Both runs
+produced 17,206 pavement quads and 3,639 grass quads with the same geometry
+and UV digest. The remaining longest step was an existing source-width proof.
+A follow-up candidate forwards its batches and passed 12 targeted tests.
+The recovery and lower-memory overlap candidates passed 44 tests together.
+
+The full Beijing comparison published all ten supported ground components
+in each mode, with 2,884,963 quads. Geometry, topology, normals, materials
+and UV fingerprints matched. The saved update manifest differed on the
+largest component. Independent stored mesh validation passed for the
+ordinary import.
+
+The Bergamo retry with a 4 GiB process limit committed its fourth component
+after clearing the stored-geometry phase that exceeded the earlier 2.5 GiB
+limit. Peak sampled private memory at that point was 2,727,415,808 bytes.
+Complete Bergamo coverage, its independent stored mesh audit, and integration
+of the follow-up candidates remain pending.
+
+The dispatch-only progressive run ultimately published 33 of 35 components.
+Junction 821 rejected the 688-Section component after exhausting compatible
+hole cuts. Junction 995 rejected the 133-Section component after two height
+solves exhausted their iteration budgets above the physical slope limit.
+The newer candidate passed the archived junction 821 replay and produced
+8,742 pavement quads. This result uses a saved ownership plan. The
+junction 995 replay contains all 133 Section IDs from the failed component.
+Both targeted comparisons and the ordinary city import remain in progress.
+
+## December 1 cooperative import checks
+
+The saved Bergamo junction 2338 was replayed on identical source geometry.
+Both runs produced 3,390 quads and the same vertices, quad indices and UVs.
+The longest profiled advance fell from 1,238.62 s to 2.77 s after the
+progressive solver began yielding throughout ordinary source-reflex chart
+recovery and its full-width proofs. Total replay time remained high. These
+timings cover the saved junction, and full-city callback measurements are
+tracked separately.
+
+The guarded sampling revision passed six tests through Blender's import
+driver. They covered exact ordinary and progressive mesh parity on the
+fixture matrix, exact OSM adapter parity, cancellation before work and
+after staging or commit, and preservation of accepted and user data on
+mesh publication failure. The OSM adapter test observed nine preview
+batches. See `nov29_runtime/regression_cooperative_chart_sampling/checks.json`
+and `implementation.json` under the city artifacts directory.
+
+Further isolated runs matched every sampled curb coordinate and source
+span on the saved Beijing 122 junction, and the complete 16-cut and
+24-block partition graph on Bergamo 821. The revised width check matched
+the original fitted mouths, rim and complete proof while reducing its
+longest advance from 28.71 s to 0.493 s on the tested original controls.
+Exact and smooth source-body coordinates also matched their original
+station, cross-profile and acceptance results across 1,002 queries each.
+
+These are checks of numerical and Blender test candidates. Full coverage,
+stored mesh quality, and progressive responsiveness on the two original
+city extracts remain separate qualification gates for the isolated branch.
+
+### Ground cutoff crossfall
+
+A composed junction retains the original curb records used to grade its
+exterior, including the two continuing roads beside an expanded ground
+cutoff. Where a single original curb runs from the cutoff to its complete
+street profile, a quintic transition takes its inward slope from zero at
+the cutoff to the incoming crossfall. The curb elevation stays at the
+original level, and the original incoming profile fixes the terminal jet.
+
+All four finite-scope regressions passed, including the complete mesh check
+for profiles, stored quad proportions and slopes, UVs and drainage.
+Separate boundary checks passed after reversing the source vertices and
+after reflecting, rotating and translating the same source. The candidate
+was integrated in the isolated street worktree for full-city qualification.
+
+### Installed-code import checks
+
+The isolated checkout passed 33 Blender regressions for street preparation,
+placement, Bundle source handling and issue qualification. Another 13
+numerical regressions passed for finite scope, bend grading and physical
+holes. The installed-code mesh audit passed for nine selected Beijing
+components and 21,175 quads. The ordinary and progressive scene hashes
+matched. For Bergamo, the ordinary run audited 109 Sections and 354,057
+quads. Its scene hash matched the earlier progressive run of the same
+subset, which used the preceding solver revision.
+
+The original Bergamo extract also passed cancellation after the first
+component was committed and while a new preview was visible. Cancellation
+took 1.11 s and removed the pending preview. The accepted scene hash and
+unrelated user datablocks were preserved. The first preview appeared at
+36.65 s. The longest measured callback in this run was 5.61 s. The test
+covers startup and cancellation through that point in the import.
+
+The original Beijing extract passed the same cancellation check with the
+single-rim dispatch fix. Cleanup took 0.69 s. The committed mesh, unrelated
+user data and Blender datablock inventory matched the snapshot. The installed
+control had rejected junction 9 and retained the failed component's inputs.
+The candidate also produced 5,072 pavement quads in a direct replay of that
+junction. Both results qualify the candidate at the tested checkpoints.
+
+Reports are in `nov29_runtime` under the city artifacts directory. The
+full-city proof uses the original extracts, counts published Sections
+against the prepared source inventory, and compares each published mesh,
+including its normals, materials and UVs, across the two import modes.
+Whole-city completion and mesh auditing remain in progress.
+
+## November 29 runtime integration
+
+**Full-component Blender results.** The progressive Bergamo run rejected
+`junction_surface:147` in the 688-Section component after 7,689 seconds.
+The mesh around a physical hole failed the stored-coordinate quality check.
+The ordinary Beijing run rejected `bundle_plan:5` in the 1,075-Section
+component after 6,223 seconds. Its available road-profile joins either
+extrapolated a prescribed field or failed quad quality. See the final
+`guard/stderr.log` and `guard/resources.json` in the two run directories
+named below. Neither run passed full-component validation. For Beijing,
+compare Bundle 5's source and chosen frame against the earlier successful
+ordinary city run before changing its construction.
+
+The independent 34-Section Bergamo replay reproduced the original
+`separator:2` rejection, including the 16.898 edge ratio of its layered
+chart. Its exact input is `nov29_runtime/bergamo_separator_two.npz`.
+The rim has 88 vertices spanning 22.56 by 10.83 m. Two edges are shorter
+than 1 cm, with a minimum length of 4.33 mm. Use this input to test a
+fixed-boundary repair before repeating the 1,255-Section import.
+
+In two fresh Blender processes the original Beijing OSM extract produced different
+parent Street IDs for nine Sections in the 1,075-Section component. All nine
+had the same coordinates and physical parameters. The intersection records also
+had identical contents and a different order. A trace of the creation of the
+affected Streets led to `mergePseudoMinors`. It created derived Streets in the
+order returned by a walk over an unordered set of start nodes. The development
+checkout now orders the completed chains by their original Street IDs before
+allocating derived IDs. Each chain retains its original Section order and direction.
+Fresh ordinary and progressive Blender preparations then matched in every
+serialized input field across all ten components and 1,091 Sections. The four
+before-and-after inputs are in the city's `nov29_runtime/intake_beijing_*`
+directories. This comparison ends immediately before mesh generation.
+All 20 Blender street-preparation regressions passed, including the new
+two-chain test with reversed path discovery.
+
+The isolated checkout now includes the source-pool ownership changes, the
+progressive Bundle and separator changes from the frozen city build, and the
+multiple-short-run separator construction previously tested on Bundle 9.
+The new runtime path constructs a closed pavement from the original Sections,
+curbs and profile conditions. On the captured six-site input in Bergamo it
+generated 13,108 quads. At Blender storage precision, the steepest entrance
+grade was 2.867% against the 3% limit, the maximum edge ratio was 7.725,
+and the drainage test found zero trapped depth. The replay also passed the
+original source-width, body-height, zero-tip-gradient and overlap checks.
+The output in `nov29_runtime/688_surface.npz` differs from the November 28
+prototype in eight quad index rows and some interior vertex positions.
+The full-network Blender results must be checked separately from this replay.
+Before interior quality correction, the integrated and prototype meshes have
+identical quad indices. The largest horizontal coordinate differences at that
+stage were 5.90 mm in X and 3.75 mm in Y. Both final meshes passed the physical
+checks. The runtime mesh reached a stored maximum surface grade of 17.133%
+against the 17.6% limit.
+
+For the current Blender runs, consult
+`nov29_runtime/bergamo688_progressive1` and `nov29_runtime/beijing1075_ordinary1`.
+Each has its own memory monitor in `guard/resources.json`. A process exit,
+the final scene audit and a passing `network.json` are required before
+counting a component. Run the opposite import mode on the same revision
+and compare the source, controller manifest, individual outputs and scene
+fingerprints. The second Bergamo separator is being reproduced separately
+from a 34-Section neighborhood of its original 1,255-Section network.
+
+## November 28 qualification of tight road bends and a Beijing separator
+
+The bend sampling, storage-precision guard, component traversal and
+crossing-preparation changes are installed in the isolated development
+checkout as backend `0.1.0.dev138`. All 13 source and test files matched
+the qualified geometry revision. The effective source hashes of the
+geometry, Bundle and separator candidate runs matched before and after
+installation. The installation record is `nov28_geometry_installed.json`.
+Earlier runs started directly against the mutable dev137 checkout provide
+diagnostic history. Use the frozen release runs for the final city comparisons.
+
+### Coverage of the original extracts
+
+| Extract | Networks compared in both import modes | Remaining qualification |
+| --- | --- | --- |
+| Beijing | Nine networks have identical scene fingerprints. Both modes generated all ten networks and all 1,091 supported Sections. | The 1,075-Section network has a different scene fingerprint. The complete ordinary scene passed the stored-mesh audit. |
+| Bergamo | 33 of 35, covering 242 supported Sections and 593,626 audited quads | The remaining networks contain 688 and 1,255 Sections. |
+
+These comparisons select entire connected networks after Blender reads the original
+OSM extracts. The component-level evidence is in
+`nov27_beijing_other_city_components_combined1/components.json`. The earlier full
+Bergamo Blender run reported two failures. Both were reproduced on the pinned
+release using the original source records.
+
+The largest Bergamo network verified in both modes contains 133 Sections. Both
+imports produced the same mesh and UV fingerprint. All 239,569 stored quads
+passed the audit, with a maximum edge ratio of 7.994.
+
+The full progressive Beijing import completed in Blender with 10 networks,
+1,091 supported ground Sections, 2,884,963 quads and 11 explicitly excluded
+Sections. The monitored process exited successfully. Its accepted source
+inventory and scene fingerprint are in
+`nov27_beijing_candidate_progressive_grade1/mode.json`. The ordinary import
+completed on the same source and implementation. Each mode generated 2,884,963
+quads. All of them passed the ordinary import's stored-mesh audit. See
+`nov27_beijing_candidate_blocking_grade1/mode.json` and its
+`stored_quality.json`. The 1,075-Section component has the same set of
+source IDs in both runs. Its serialized Section order first differs at index
+974 (IDs 87 and 900). The fingerprint includes both that order and the mesh
+data. Compare the individual mesh and UV buffers and trace the ordering before
+declaring exact equivalence.
+
+- In the 688-Section network, junction 1680 needs more of Section 838 than the
+  neighboring group of junctions 468, 1683, 1684 and 1751 leaves available.
+  Section 838 is 17.240 m long. Measured from junction 1680, the group already
+  reaches the 0.259 m station. The current mouth sits at 0.250 m. Among 65
+  stations sampled between the current mouth and the solver's next candidate,
+  the earliest one that clears the other road was at 0.399 m. The test also
+  checked the exact 0.259 m limit. It found no complete transverse profile in
+  the available interval. Reconstructing the group with junction 1680 brought
+  in junction 2564 through the opposite carriageway of Bundle 8. See
+  `nov28_688_pool468_neighbors.json`, `nov28_688_pool468_contact_distance.json`
+  and `nov28_688_pool468_closure.json`. The six-junction exterior passed 1,118
+  full-width checks and retained the previously owned road segments. The surface
+  builder initially resolved 30 of the 31 curb contacts. At the remaining
+  corner, clipping attributed a short Section 838 boundary interval to Section
+  840. The recorded original bank endpoint on 838 exactly matches the entrance
+  to the 2 m-radius fillet. Restoring that interval to 838 and the exit to the
+  declared bank on 840 let the analytical sampler accept the entire 1,850-vertex
+  exterior. The complete surface test reached interior meshing and failed.
+  The visibility cuts could not partition the pavement. The alternative using
+  source normals and curb corners reached individual blocks, where the direct
+  four-sided chart failed and its fallback exhausted its layer budget. See
+  `nov28_688_pool468_failing_contacts.json` and
+  `nov28_688_pool468_declared_entry.json`.
+
+  The six-junction surface covers 1,323.75 m². Four outer curb edges are
+  shorter than 1 mm. The two shortest are 0.089 mm each and belong to the
+  original 2 m fillet. All 1,850 sampled curb vertices retain distinct
+  consecutive positions at Blender storage precision. The source-normal
+  construction produced 46 blocks. Three contain submillimetre edges, and
+  the greatest ratio of two neighboring edge lengths on a block boundary is
+  6,607. It occurs where a very short curb edge meets a computational seam.
+  This ratio measures adjacent boundary intervals before faces are generated.
+  See `nov28_688_six_junction_chart_geometry.json`.
+
+  The fixed-boundary grading used for the Bundle 9 grass patch produced no
+  acceptable patch on those three blocks or the two short runs of the whole
+  outline. A separate check tried 249 deeper patch configurations. Each
+  failed the existing face checks, with one additional run excluded by its
+  adjacent edge directions. See `nov28_688_six_junction_reuse_grading.json`
+  and `nov28_688_six_junction_deeper_grading.json`.
+
+  The candidate in `nov28_source_pool_rebuild` rebuilds the whole original
+  owner when a connected ordinary junction needs more room. It identifies
+  the requesting junctions from the original neighbor list and rederives
+  Bundle dependencies after changing ownership. On the captured six-site
+  input it retained all five consumed Section claims, complete entrance
+  profiles, every previous mouth prefix, and all 1,118 width test cells.
+  Its ownership, mouth, source-bank and pool-budget suites passed 34 tests.
+  The six-file source change is in `nov28_source_pool_clearance_r6.patch`,
+  checked against the frozen R6 installation. The complete pavement has
+  not qualified this candidate for installation in the development checkout.
+  The independent 347-junction ownership test identified 1680 as the requesting
+  junction and reconstructed the same six sites. The first replay stopped when
+  a curb lookup read approach geometry from a distant road-mouth record. The
+  corrected lookup in `compound_curbs._local_corners` uses the two original
+  Sections that actually meet at each corner. The complete replay passed for
+  all 347 junctions and produced 75 pavement owners. Its record is
+  `nov28_688_source_ownership_real-requests_5aeedb70ff.json`.
+
+  **Qualified planar construction for the six junctions.** Grading only the
+  computational seams left a neighboring edge-length ratio above 5,400.
+  Grading both seams and curbs reduced the worst ratio in the three affected
+  blocks below 16, but none of the three block interiors passed the face checks.
+  The successful construction groups the very short connected edges, then
+  places progressively larger rings of quads around each group. At each ray
+  leaving a group, all incident blocks use the same samples. New outer
+  vertices lie on the existing curb chords. All original curb vertices,
+  tangent points and road-mouth samples are retained.
+
+  Five local patches across three short-edge groups used 160 quads. The
+  four blocks sharing those patches passed the stored face and overlap
+  checks with 2,509 quads. The full construction joins those blocks to the
+  other 42, then corrects the interior while holding the physical rim fixed.
+  The 1,323.75 m² pavement is a connected disk of 13,084 direct quads with
+  1,946 rim vertices. The maximum edge ratio was 7.731 in double precision
+  and 7.723 after Blender float32 conversion. The stored minimum corner
+  sine was 0.05724. The overlap checks passed in both precisions, including
+  37,307 candidate pairs in the stored mesh.
+
+  Resume from `nov28_reciprocal_mesh_design` in the city artifacts.
+  `local_sectors_assemble_865b40acc.json` records the block and assembly
+  checks. `whole_sector_qualified_865b40acc.npz` holds the qualified XY
+  mesh and the original boundary references for elevation sampling. Its
+  SHA-256 is `2938ec624643ac06b7224743769e8229c8f925716b29f76ac568b86503b1e573`.
+  The `reference` subfolder holds the matching design and runner sources.
+  The original six-site input is `nov28_688_pool468_closure.pkl.gz`.
+
+  A replay of the qualified planar mesh through `CompoundSurfaceBuilder`
+  with source heights enabled reached a boundary-condition conflict before
+  elevation could be assigned. Two native curb intervals from ports 475
+  and 427 meet at (-1114.407, -718.414) at height zero. Their original
+  crossfalls have magnitudes 9.14% and 4.57% and point in nearly opposite
+  directions. The two road mouths are only 0.100 m and 0.168 m along
+  the respective curbs from the contact. Both curbs have constant height
+  and their tangents are nonparallel. A differentiable surface must therefore
+  have zero gradient at their contact. The measured input and traceback are
+  in `nov28_reciprocal_mesh_design/sector_heights_1795899311728719400.json`.
+
+  **Numerical 3D qualification for the six junctions.** On each of the two
+  curbs, multiply the original gradient by `t³(10 − 15t + 6t²)`, where
+  `t` runs from zero at the contact to one at that curb's road entrance.
+  Curb elevations remain zero. All 153 samples across the nine entrances
+  retain their original heights and gradients. The source-width and
+  road-interior checks are in `native_tip_domain_e1514612ee.json`.
+  On the original planar mesh a 1.488 m interior edge at the contact made
+  the computed faces miss the horizontal tangent. Three local rings replace
+  four quads with 28. Setting the immediate neighbors to the contact height
+  gives all four incident faces a horizontal tangent at that point, with
+  the farthest of those neighbors only 0.027 m away.
+
+  A different entrance, on Section 876, required a 5.27 mm horizontal move
+  of one interior vertex. With its original position, any choice of height
+  would put at least one adjoining face above 3.043% longitudinal slope.
+  The move lowered that bound to 2.700% and preserved the entrance vertices.
+  The height fit holds the physical rim and 1,214 original road-interior
+  heights fixed and treats only the physical rim as a drainage outlet.
+  After conversion to Blender's storage precision, the 13,108 quads passed
+  the overlap and shape checks. The maximum entrance slope was 2.856% at
+  the face corners and 2.667% at the midpoints, within the 3% limit.
+  The steepest surface grade was 17.016% against a 17.6% limit. The
+  elevations ranged from zero to 8 cm. Trapped drainage depth was zero.
+
+  The design folder contains the prepared constraints in
+  `native_tip_tangent_02ff13e5dd.npz`, the qualified 3D mesh and measurements
+  in `native_tip_tangent_02ff13e5dd_corner_37434a27d0.npz` and its matching
+  JSON, and the verified scripts in `reference`. The mesh archive's SHA-256
+  is `130d3c138d77952e9deeb2f26b636ac86ca054eb6f86185dfc0e4e0bdff52452`.
+  The preparation and solve entry points are `city_688_profile_fit.py tip`
+  and `city_688_height_fit_solver.py corner native_tip_tangent_02ff13e5dd.npz`,
+  run via `city_python.py`.
+
+  Resume by integrating the qualified fallback into the Python backend with
+  incremental steps for progressive import. Then check this 688-Section
+  network in Blender in both modes, including stored geometry, material and
+  UV results. The separate Bergamo separator and Beijing comparison reported
+  below and above, respectively, still require city-level qualification.
+- In the 1,255-Section network, Bundle 9 fails while constructing the grass
+  beside a side junction. A 19-Section neighborhood containing its two original
+  carriageways and all seven nearby intersections reproduced the same rejection
+  through the production Bundle builder. The grass region covers 65.53 m². Its
+  boundary has 172 edges, including two 2.57 mm edges along the junction side
+  between edges roughly 62 mm long. Any replacement must join every original
+  boundary edge to its adjacent pavement. The measured boundary and its four
+  source chains are recorded by `nov28_bergamo_bundle9_disk_original.json`.
+  A new fallback grades the two short curb runs independently, joins their
+  quad patches to a shared interior, then refines only that interior. The
+  original separator now has 983 quads, with all 172 boundary vertices exact,
+  zero additional curb samples and a maximum stored edge ratio of 7.749.
+  The fallback uses the lengths of adjacent boundary edges to identify these runs.
+  The complete 19-Section neighborhood passed the numerical backend and both
+  Blender scene update modes. Both modes published the same mesh, shading,
+  material and UV fingerprint for 21 mesh parts and 43,665 quads. The stored
+  faces passed the geometry and overlap checks with a maximum edge ratio of
+  7.908. See `nov28_bergamo_bundle9_disk_coupled_bands1.json` and
+  `nov27_bergamo_bundle9_neighborhood_native1/comparison.json`. The complete
+  1,255-Section network subsequently reached a separate failure at
+  `separator:2`. Its fixed-rim chart failed, and the progressive import
+  discarded the uncommitted network. Its measured longest callback was
+  about 5,753 s at junction surface 2338. See
+  `nov27_bergamo_bundle9_component_native1/components.json`.
+  All 25 focused separator regression tests passed, including tests of shared
+  curb edges, the cell budget and cancellation. See
+  `nov28_multiple_separator_regressions.json`.
+
+For progressive performance, preparing junction 230's boundary heights in
+smaller steps reduced its longest measured numerical step from 20.28 s to
+10.09 s in two runs under concurrent city-test load. All six products, totaling
+16,937 quads, matched the reference coordinates, face indices, UVs, materials
+and construction metadata exactly. The 49 focused numerical regressions
+passed. The numerical timing covers this junction only. See
+`nov28_bergamo_four_sections_bounded_height_r7.json` and
+`nov28_height_conditions_regressions.json`.
+
+The original dev137 Beijing progressive import published nine of ten components.
+The unsuccessful component contains 1,075 of the 1,091 supported Sections. Its
+error reported a collapsed, inverted or concave quad. The first component
+commit took 7,640.7 seconds and the longest individual callback took 166.3
+seconds. In a separate ordinary import on the preceding revision, the first
+reported failure was the published edge ratio of road 1153. The two runs
+used different revisions.
+
+A scan of 1,440 retained Beijing meshes (2,776,751 quads) reproduced a
+storage-precision inversion in face 11 of separator 17 and overlong quads
+on roads 1037 and 1153. The original progressive error did not identify its
+owner. The new candidate also includes the owner in the publication error.
+The normal separator provider now tests Blender's stored coordinates when
+selecting its chart. On a replay of separator 17 it selected 883 convex
+quads, with a maximum ratio of 7.444. All 266 stored boundary edges
+matched its previous boundary and the neighboring-road overlap check passed.
+
+The road correction keeps the original centerline, transverse profile and
+junction mouth coordinates. It computes separate upper bounds for left and
+right curvature on subintervals of the existing cubic. This allows longer
+steps through a bend whose inside and outside edges travel different
+distances. The existing continuous offset-chord error test certifies each
+new interval. Only a grid that passes the numerical and stored face checks
+can replace a rejected layout. The carriageway, separator cap and terrain
+consumers share the road stations.
+
+| City and Section | Worst original edge ratio | Corrected edge ratio |
+| --- | ---: | ---: |
+| Beijing 1153 | 46.45 | 4.61 |
+| Beijing 1037 | 9.46 | 3.73 |
+| Bergamo 108 | 54.20 | 3.36 |
+| Bergamo 262 | 8.34 | 4.17 |
+| Bergamo 355 | 53.16 | 3.59 |
+| Bergamo 476 | 17.66 | 4.79 |
+| Bergamo 1059 | 9.42 | 3.72 |
+
+The seven provider replays verified both end rows, the original crown, UVs
+in metres, shared station sampling and the 5 mm continuous error limit.
+Beijing 1037 reused its previously prepared end stations because the earlier
+component capture lacks two connection products. A separate Bergamo test
+rebuilt seven original Sections and three junctions from their source
+records. Its 13,553 quads passed the stored shape and overlap checks. The
+junction outline matched the original exactly and its peak slope was 9.972%.
+
+A new build also exercised both Beijing bends using original Section and
+junction records throughout. Each neighborhood included eight original
+Sections and all approaches at the immediate neighboring sites. Section
+1037 used the connection layouts that the normal backend built for
+connections 103 and 104. Its 1,248 pavement quads had a maximum edge
+ratio of 3.734. Section 1153 used junctions 2309 and 2311. Its 1,024
+quads had a maximum ratio of 4.609. Across the two neighborhoods all
+23,446 quads passed shape and overlap checks at Blender storage precision.
+Both road meshes retained their end profiles and metre-based UVs and
+met the 5 mm continuous curve-error limit. The inputs and measurements
+are recorded by `nov28_fresh_beijing_bends.py` and
+`nov28_fresh_beijing_bends.json` in the artifact directory.
+
+Forty-six existing numerical regressions passed. Two additional tests
+cover the tight bend under reversal, reflection and translation, a short
+span between fixed mouths and an ordinary road's original sampling.
+A factory Blender control import
+produced identical geometry in ordinary and progressive modes on six
+ground Sections and two components. Its 7,512 stored quads passed the
+independent mesh checks. Full coverage and parity for either city are open.
+
+### Reproduce the candidate and inspect the full imports
+
+The evidence is under
+`C:/dev/workspace/artifacts/streets/beijing_bergamo_fixes_20261114`.
+The source files under `nov28_graded_source` overlay the isolated checkout
+for the geometry-revision tests. Each of these runs records the exact
+source checksums in `candidate_source.json`. The large extracts use the
+original files and the chat's factory Blender profile.
+
+- `nov28_beijing_provider_grade.json` and `nov28_bergamo_provider_grade.json`
+  record the measurements in the table.
+- `nov28_beijing_separator17_storage.json` records the separator reproduction.
+- `nov28_graded_seven_original.json` records the fresh three-junction result.
+- `nov27_smoke_candidate_blocking_grade1/comparison.json` records the
+  ordinary/progressive control.
+- `nov28_city_candidate.patch` contains the installed production changes
+  and bend regression. `nov28_city_candidate_files.json` records their
+  original and candidate file hashes. The 23 tests of the installed bend
+  grading, source-curb conditions, progressive dispatch and local geometry
+  passed in Blender's Python. A further 35 tests passed for dense source
+  controls, road continuations, smooth transitions and reuse of prepared work.
+- `nov27_beijing_candidate_progressive_grade1` and
+  `nov27_bergamo_candidate_progressive_grade1` contain the ongoing city
+  proofs. Check `progress.json` for activity, `mode.json` for final ground
+  coverage and each sibling `_guard/resources.json` for process completion.
+  The launcher runs the ordinary comparison only after progressive coverage
+  passes. Its final evidence is `comparison.json` and `stored_quality.json`
+  in the corresponding `candidate_blocking_grade1` directory.
+
+The new Beijing run committed its first small component at 9.89 seconds.
+The full native runs are still evaluating the large connected components.
+An independent replay of the earlier 166-second callback reproduced the
+slow Bundle 20 construction. It took 217 seconds on retained inputs while
+the city tests were running. The source Bundle matched the current input.
+The samples include repeated trim-and-resample calls for the grass island
+and an inner quad-quality correction loop which runs synchronously inside
+the Bundle task. Inspect `nov28_beijing_bundle20_profile.json` when adding
+progressive yield points to this construction; it records the retained
+context's missing dependencies as well as the sampled call stacks.
+
+### Beijing Bundle 20 and progressive import
+
+The ordinary replay of the Bundle plan took 218.2 seconds in a single call.
+It produced 14,970 pavement quads and 2,430 grass quads. The first attempt
+to split the calculation still ran in a single call. Bundle 20 obtains its
+merged entrance profiles through the interior-Section lookup. That lookup
+also needs to forward progress from the geometry builder.
+
+Revision 3 forwards progress from both merged-profile lookups, through
+the fixed-boundary quad calculations, and through the tests that keep
+pavement inside its original source strips. The longest measured call in
+the complete numerical replay fell to 3.87 seconds. All vertex coordinates,
+quad indices and both parts' construction metadata matched the reference.
+The whole replay took 372.5 seconds while other jobs ran. The measurements
+demonstrate shorter interruptions. Total import speed remains to be measured
+under the same load. The longest remaining call checked the source Sections
+claimed by adjacent physical junctions.
+
+The factory Blender tests exercised 27 fixtures in exact and smooth modes.
+In 53 combinations ordinary and progressive import published identical
+results. Both modes rejected the same infeasible 2 m corner on the exact
+seamed approach, with the same diagnostic and no partial output. Four
+cancellation tests passed. The full city tests use the preceding geometry
+candidate and require their own final comparison.
+
+The artifact directory contains the following reproducible checks.
+
+- `nov28_bundle20_reference_fingerprint.json` and
+  `nov28_bundle20_cooperative3.json` record the complete Bundle comparisons.
+- `nov27_smoke_cooperative_fixtures_revision3/checks.json` records the
+  Blender results. Its `candidate_source.json` identifies the loaded code.
+- `test_python_street_bundle_progress.py` exercises both merged-profile
+  lookups, early cancellation, and the synchronous caller.
+- `nov28_city_bundle_revision3.patch` combines the geometry and scheduling
+  changes. Its companion `_files.json` identifies the source and target
+  file contents. The patch passed `git apply --check` in the isolated
+  checkout. Earlier running Bergamo validations still use the checkout
+  directly.
+
+Revision 4 also yields between claims on individual junction approaches.
+The longest measured call on the same Beijing Bundle fell to 2.38 seconds.
+The full replay took 376.9 seconds with other city checks running. Its
+14,970 pavement quads and 2,430 grass quads matched the ordinary reference
+byte for byte, including vertex order, heights, face indices and construction
+metadata. UVs are assigned later during publication and are checked in the
+Blender fixture comparison.
+
+Closing the revision 4 calculation after 300 steps retained the identities
+of all 7,674 existing products and the geometry fingerprints of all 1,440
+existing meshes. The Blender test included an additional merged Bundle with
+an internal intersection. Exact and smooth interpolation both produced
+identical published results in ordinary and progressive mode. Across all
+28 fixtures, 55 combinations produced matching output and the one infeasible
+corner produced matching rejections. The 54 cases shared with revision 3
+also retained their published fingerprints or rejection. All four native
+cancellation cases passed.
+
+For revision 4, inspect `nov28_bundle20_cooperative4.json`,
+`nov28_bundle20_cancel_cooperative4.json`, and
+`nov27_smoke_merged_bundle_fixtures_revision4/checks.json`.
+`nov28_city_bundle_revision4.patch` passed the same applicability check.
+
+Revision 5 discards pairs of non-overlapping edge bounding boxes before
+computing their intersection parameters. It also returns control during
+selection and assembly of interior quad patterns. On Beijing Bundle 20
+the longest measured step was 1.95 s. The 14,970 carriageway quads,
+2,430 separator quads and their construction metadata matched the ordinary
+reference byte for byte. The revision 5 replay took 310.6 s including
+sampling. In two separate runs with sampling disabled, the ordinary
+reference took 305.3 s and revision 4 took 339.9 s. These timings
+measure one Bundle with other jobs running. Whole-city import speed and
+foreground response still need their own measurements.
+
+The revised region calculation reproduced all 12 original Bergamo polygon
+unions (311 source polygons), including the order of vertices, source
+edge identities and endpoint fractions. On 90 additional contact and
+near-contact cases it matched the 78 successful unions and the exact
+diagnostic for each of the 12 rejected cases. The geometry checks and work
+limits used the same thresholds throughout. The 27 region, containment,
+refinement and progressive regression tests passed. The measurements and
+candidate patch are in `nov28_region_equivalence_r5.json`,
+`nov28_bundle20_cooperative5.json`, `nov28_bundle_checks_region_contracts_5.json`
+and `nov28_city_bundle_revision5.patch`.
+
+An additional Blender 5.2.5 check reads the original OSM and selects entire
+components after the normal graph partition. It compares their Section
+IDs with the independently recorded intake inventory and runs both import
+modes through the ordinary asset and publication paths. Beijing's nine
+smaller components (16 Sections) produced identical meshes, materials and
+UVs in both modes. All 21,175 stored quads passed the shape, slope and
+overlap checks, with a maximum edge ratio of 7.311. The full Beijing run
+also includes the remaining 1,075-Section component. The separate record
+for the selected components of both cities is
+`nov27_beijing_other_city_components_combined1/components.json`.
+
+Both modes also published the same 31 Bergamo components with 70
+original Sections. Geometry, UVs, material assignments and the source
+records matched. All 321,720 stored quads passed the independent checks
+with a maximum edge ratio of 7.460 (rounded up). The separate 39-Section
+component also passed both modes and the stored-mesh audit (32,337 quads),
+bringing the checked Bergamo total to 109 Sections in 32 components.
+The longest progressive callback in the first set was 50.52 s,
+between evaluation of separator `4611686018427584513` and completion
+of numerical geometry preparation. That separator belongs to source
+Bundle 3 in a complete four-Section component (114, 115, 116 and 122)
+at junction 230. The timing includes the work between the two phase
+notifications. Rebuilding the complete four-Section component reproduced
+the delay in the fixed-rim separator chart. Its profile recorded 388
+calls to the polygon visibility-kernel calculation. Three partitioning
+attempts accounted for most of the separator time. A trial that processed
+more kernel vertices with NumPy kept all six output meshes, UVs, materials
+and metadata identical but still had a 51.18 s uninterrupted separator
+step. The next candidate forwards progress from the search for admissible
+cuts and from the construction of the resulting quad charts. The trial
+results are in `nov28_bergamo_four_sections_primary_r5.json` and
+`nov28_bergamo_four_sections_dense_kernel.json`.
+
+The cooperative separator candidate rebuilt the same four Sections from
+their original records. Across its six outputs (16,937 quads), coordinates,
+quad indices, UVs, materials and construction metadata matched the
+reference exactly. All separator steps finished within 2.13 s in this
+numerical replay. All 15 of the longest measured steps belonged to other
+tasks. The fifteenth took 2.12954 s, providing the upper bound.
+Three cancellation, retry and subclass-dispatch regressions passed.
+The Blender 5.2.5 comparison completed both imports of this four-Section
+component. The longest separator callback fell from 50.52 s to 1.03 s.
+The longest callback anywhere in the component took 19.72 s while building
+junction 230. Ordinary and progressive import produced the same scene
+fingerprint. All 16,937 quads passed the independent stored-mesh checks,
+with a maximum edge ratio of 7.46. These timings were measured while other
+city checks were running.
+The numerical output is `nov28_bergamo_four_sections_cooperative_separators.json`.
+The native result is `nov27_bergamo_separator_progress_cooperative1/comparison.json`.
+The combined source patch is `nov28_city_bundle_revision6.patch`.
+After installing the geometry revision, the remaining 33 source and test
+files are in `nov28_cooperative_after_geometry.patch`. This patch passed
+`git apply --check` against that checkout.
+
+The complete revision is available for qualification as a normal add-on
+installation under `nov28_native_streets_r6/blosm`. Both cities share this
+copy. Its manifest covers the source, runtime assets and native verification
+code. Blender checks it at the beginning and end of each import and records
+the actual module paths. The control import accepted all six ground Sections
+in two components and explicitly excluded three elevated Sections. Ordinary
+and progressive mode produced identical geometry, UVs and material slots.
+All 7,512 stored quads passed the independent audit. The control result is
+`nov28_smoke_r6_native1_blocking/comparison.json`. For a full city, use the
+corresponding `nov28_<city>_r6_native1_blocking/comparison.json` once both
+modes, their native processes and the stored-mesh audit have finished.
+
+An independent storage-precision survey of the partial historical build
+of Bergamo's 1,255-Section component examined 125 junction pavement
+buffers and four grass buffers. All 323,968 quads passed the stored shape
+and 8:1 edge-ratio checks. The saved 688-Section construction stopped
+before producing any such buffers. These historical measurements are in
+`nov28_bergamo_retained_storage_survey.json`.
+
+## November 28 Beijing median integration
+
+The isolated Python street backend now invokes the rounded-end panel builder
+through the normal separator provider. On retained Beijing upstream geometry,
+the actual Bundle 50 task generated 26,066 grass quads. Its steepest physical
+slope was 9.771%. All 2,780 exterior edges matched neighboring pavement in
+Blender's stored coordinates. Before storage, one endpoint on Section 489
+differed by 2.28 × 10⁻¹³ m. The overlap check covered the median and 124
+neighboring products, 237,892 quads in total, and found no overlap involving
+the median. The detailed result is `nov28_integrated_median50.json` in
+the city artifact directory.
+
+The complete retained component was also replayed with display scales 0×,
+1× and 10×. Each replay used the original physical junction and road data
+and invoked the production separator task. All three produced identical XY
+vertices and quad connectivity, confirmed by a common SHA-256 digest, and
+all 2,780 curb edges matched in Blender storage at each scale. The largest
+stored physical slope across the three runs was 9.826%. At 0× every displayed
+height was zero and the solver still checked the original physical slope.
+The companion script `city_rounded_check.py` takes the scale as its argument.
+
+A joint replay of Beijing separator tasks 28, 29, 33, 34, 42, 43 and 50
+on the retained upstream products finished without a construction or overlap
+failure. The result is `nov28_beijing_remaining_separators.json`. The two
+tasks for the shared traffic island still publish just one surface.
+
+Two cropped fresh-input tests omitted dependencies outside the crop and
+stopped in junction preparation, before building the median. The full native
+runs use the original OSM extracts and the strict `real_extracts_coverage_parity`
+check. It requires a successful import, complete ground coverage, every
+surface ready and identical published mesh fingerprints in both modes.
+Results for those runs go to `nov27_beijing_parity_nov28_integration` and
+`nov27_bergamo_parity_nov28_integration` in the city artifact directory.
+
+The regression in `tests/test_python_street_rounded_medians.py` exercises
+the same panel construction on another shape and a nonzero datum. Its flat
+and tenfold display checks passed. Eleven existing fixed-rim, adjoining
+separator and shared-island regressions also passed. Full-city coverage and
+blocking/progressive parity are separate checks.
+
+### November 28 independent checks
+
+Ten Blender tests passed in the publication run
+`nov27_beijing_publication_nov28_controls`. They compared ordinary and
+progressive results on an OSM adapter fixture and on terrain fixtures,
+checked material overrides, and exercised cancellation and failure recovery
+before and after publication. The run used fixtures and took 37.8 seconds.
+Ten numerical UV tests and nine thin-median and grass-recovery tests also passed.
+
+Two plan views in the city artifact directory show the actual generated quads
+around the steepest grass face. The 45 m Beijing view
+(`nov28_beijing_median_inspection.png`) shows a rounded grass nose bounded by
+continuous pavement, with the steepest cells concentrated along its curved
+edge. The 55 m Bergamo airport view (`nov28_bergamo_median_inspection.png`)
+shows the grass narrowing between the two carriageways, with a band of sloping
+quads along the stopping junction curb. Each image covers a local case.
+
+The initial run of 38 tests for separate, angled and merged Bundles and junction
+ownership exposed one failure in the divided-T fixture. A clean extraction of
+reference commit `d968e09b` and development version 136 produced byte-identical
+coordinates and faces. Both missed the fixture's edge-ratio target of less than 4.
+
+### Free-end separator sampling in development version 137
+
+The divided T has 30 intervals across the attached end of its four-sided grid.
+The requested spacing gives 20 at its free end. The first attempt to connect
+these partitions exceeded the 8:1 limit and selected a different layout with
+2,690 quads. Its worst edge ratio was 7.3752.
+
+When this first layout fails and the two road edges have equal interval counts,
+the builder can try the opposite end's count on a genuinely free edge. Adding
+samples there preserves both endpoints and all pavement-adjacent segments.
+The new grid must fit the 50,000-face budget, and its free-edge spacing must
+be at least half the requested spacing. Corner positivity and edge-ratio checks
+run on both numerical and Blender-precision coordinates. At nonzero display
+exaggeration the candidate must also pass the 10% physical slope check at
+both precisions. When a candidate fails, the existing solver receives the
+original boundary samples.
+
+The divided-T fixture now has 1,980 quads, a worst ratio of 3.8344 and a
+maximum physical slope of 6.844%. All 162 shared curb edges match exactly.
+The original plateau and height envelope checks pass. Reversing the Bundle
+direction also passes with the free edge at the other end. The XY coordinates
+and ordered faces match between zero and tenfold display exaggeration.
+
+On the retained Beijing separator 1, copying the much denser attached rim
+would give 16.7 mm free-edge spacing. The corrected provider reproduces the
+original 1,520 quads and vertex positions exactly
+(`nov28_free_end_beijing1.json`). The extended Blender fixture suite compared
+53 accepted ordinary and progressive outputs, including both interpolation
+modes on the divided T. One additional case produced the same expected
+rejection in both modes (`nov27_beijing_fixtures_dev137/checks.json`).
+The native whole-city runs named above started before this follow-up correction.
+
+### Ground network entering mesh generation
+
+The preparation audits read the original OSM files and check the inputs to the
+Python mesh backend. The counts below come from `nov27_beijing_intake_boundary1`
+and `nov27_bergamo_intake_dev137`.
+
+| Extract | Prepared components | Sections passed to meshing | Distinct Sections deferred outside ground scope | Blocked components | Repeated task dependencies |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Beijing | 10 | 1,091 | 11 | 0 | 0 |
+| Bergamo | 35 | 2,185 | 90 | 0 | 0 |
+
+Both audits completed without source-support errors. Bergamo reported one
+out-of-bounds junction that includes a separate cycleway. Original OSM node
+`4159420196` lies east of the import rectangle at longitude 9.7323899°,
+beyond the eastern limit of 9.7318300°. Its source ways are the residential
+Via Lazzaretto (`38480227`) and a cycleway (`74169005`). The diagnostic
+concerns generation of the junction outside the rectangle. Published ground
+coverage still requires an independent count of the Sections actually present
+in Blender.
+
+For an interruptible comparison, the city artifacts include
+`nov28_mode_proofs/city_validation.py` and `city_mode_proof.py`.
+The launcher accepts a city (`beijing` or `bergamo`), a mode (`progressive` or
+`blocking`), and an unused run label. The progressive run records its phase
+in `progress.json`. Each completed run writes `mode.json` after checking the
+Blender import outcome, the original supported Section inventory and the
+published meshes. An interrupted run cannot supply a successful result.
+
+Run `city_mode_proof.py --compare <blocking-mode.json> <progressive-mode.json>`
+with the two completed files. It requires matching OSM and implementation
+hashes, Blender and backend versions, scope and issue reports, component
+inventories, and stored scene and component hashes. A two-component native
+OSM fixture with an excluded elevated road passed this comparison in separate
+factory Blender processes. The full-city results are still pending.
+
+### Reading the meshes that Blender actually published
+
+The ordinary-import verification now inspects the open scene after computing
+its fingerprint. The script reads the stored vertex positions, face corners,
+UVs and material-slot assignments, using the scene unit scale. For each
+component it checks convex quads, the 8:1 edge-ratio limit, its elevation
+envelope and overlapping face interiors. It measures the physical slope of
+each non-flat-display part and checks a part-specific measured slope limit
+when the published metadata includes one. The overlap check splits large
+components into spatial windows. Every face touching a window cut is present
+on both sides, so a cut cannot conceal an overlap.
+
+On the two-component native fixture, all 7,512 quads passed and the ordinary
+and progressive scene hashes matched. Separate negative controls detected a
+raised vertex, a collapsed quad and a pavement overlap straddling a window
+cut. Restoring the edited fixture made its audit pass again. The artifacts
+are `nov27_smoke_blocking_stored1/comparison.json` and
+`nov27_smoke_quality_challenge_stored1/negative_controls.json`.
+
+For each full city, `nov28_mode_proofs/city_finish_pair.py` requires the
+progressive worker to exit cleanly with complete ground coverage before
+launching the ordinary import. It checks the same implementation fingerprint
+and links the ordinary scene's `stored_quality.json` to the exact parity
+result in `comparison.json`. A progressive run that has only published
+some components cannot trigger a successful comparison.
+
+### Bergamo road strips on tight bends and between closely spaced junction mouths
+
+A fresh seven-Section reconstruction of junctions 2125, 2127 and 2209
+reproduced the complete saved outline from the 1,255-Section component.
+The shared pavement had 4,785 convex quads, a 7.875 maximum edge ratio and
+a 9.972% maximum physical slope. All 16,081 faces in the seven-Section
+reconstruction passed the stored overlap check. Section 1059 had 66 road
+faces above the 8:1 edge-ratio limit in that reconstruction. Restoring its
+other real junction mouth changes its visible length and leaves 12 faces
+above the limit, with a maximum of 9.4225.
+
+On the span with both original mouths, reusing the signed offset chord-error
+certificate allowed four nominal intervals to use fewer subdivisions.
+The maximum stored edge ratio became 7.5349, with 9,056 quads instead of
+9,120. Both fixed mouth rows matched exactly, UVs were finite and the worst
+certified error on any changed interval was 4.971 mm under the existing 5 mm
+limit. The same approach still left 57 elongated faces in the version with
+a free end at the edge of the seven-Section selection. It is a partial trial.
+
+A separate survey measured 263,808 stored road quads on 104 ordinary Sections
+with unchanged source records and available original mouth layouts. Four roads
+exceeded 8:1. Sections 108 and 355 reached 54.20 and 53.16 respectively.
+Using the existing signed-offset sampler gave 52.44 and 51.96. Section 476
+changed from 17.60 to 17.43. Section 262 has only 86.73 mm of visible road
+between two junctions. Its two rows reach 8.336. A single row using the same
+mouths measured 4.168, with a 0.0762 mm certified curve error. Single-row
+output has not been qualified with downstream consumers that expect even
+station counts.
+
+The next design decision is how to grade cells across as well as along a
+bend, and how to join closely spaced fixed mouths while keeping conforming
+quad topology. The shared road sampling contract also supplies separator and
+terrain boundaries. Preserve the existing mouth coordinates, crown sampling,
+UVs and curve accuracy. Recheck both the ordinary-road examples and shared
+Bundle and terrain boundaries before adopting a change. The results above
+use original inputs and retained geometry explicitly identified in each
+report. They are independent of the ongoing full-city imports.
+
+The scripts and measurements are in `nov28_road_grading` under the city
+artifact root. They read the retained component from `nov20_1255_full121_4`
+and the current source inventory from `nov27_bergamo_intake_dev137`.
+From the script directory, use Blender's bundled Python with
+`-B -u city_python.py city_bergamo_road.py 1059 --grade` for the original trimmed road. Use
+`-B -u city_python.py city_late_surface.py 2125 --fresh` for the seven-Section
+reconstruction. The reconstruction deliberately raises an error for the
+observed elongated faces. The development backend remains dev137.
+The ordinary dev137 follow-ups are held at the model-switch checkpoint.
+On resumption inspect the progressive evidence and the road findings before
+removing `hold_followup.txt` from the individual run directories and invoking
+`city_finish_pair.py`.
+
+### Time to first visible Beijing pavement
+
+In Beijing the first connected component has 1,075 of 1,091 supported
+Sections. The second component is a single independent road. During two
+60-second observations of the production importer, Blender returned to the
+driver repeatedly but had no visible pavement or committed component.
+
+A scheduling trial numbers the components in their original order and examines
+up to the first eight for one independent single-Section road. When present,
+that road is processed first. All other components retain their original
+relative order. The blocking order is unchanged and completed reports use
+the original component numbers. This trial is separate from backend dev137.
+
+In the bounded-lookahead trial the first 96 quads were visible in Blender's
+active view layer at 9.52 s, and Section 1210 committed at 9.84 s as
+`Python streets / Network 1`. Cancelling while preparing the larger component
+took 0.44 s, kept the committed road and the user's test object, and cleared
+pending output. The longest import callback was still 2.52 s. These are
+background-driver observations of early output under concurrent load.
+The duration of the complete Beijing import remains unmeasured for this trial.
+
+On a completed four-component OSM fixture, the trial published component 3
+first and then components 0, 1 and 2. The production and trial renderers in
+both ordinary and progressive mode produced identical geometry, UVs, materials,
+manifests, controller and output names, source-support records, and report order
+across 12,036 quads. The scheduling change has no opportunity to advance a
+second component on an extract containing only one connected network.
+See `nov27_beijing_first_mesh_bounded2/first_mesh.json` and
+`nov27_smoke_order_check_order1/order.json`. The trial source and native
+drivers are in `nov28_mode_proofs`.
+
+### Cancelling a real Bergamo import
+
+A separate Blender process imported the original airport extract and cancelled
+while the second component had a visible preview mesh. In two runs, Blender
+discarded the pending mesh, preserved the first component's exact scene hash
+and kept a user object and its linked text. The Blender data inventory after
+cancellation equalled the inventory taken immediately after the first commit.
+The full import runs continued independently.
+
+| Background Blender observation | Performance preference disabled | Performance preference enabled |
+| --- | ---: | ---: |
+| First mesh visible in the active view layer | 20.33 s | 17.28 s |
+| First component committed | 23.18 s | 20.00 s |
+| 95th-percentile driver callback before cancellation | 81 ms | 79 ms |
+| Longest driver callback before cancellation | 5.25 s | 4.01 s |
+| Cancel request through final cleanup | 0.35 s | 0.42 s |
+
+In the second run, stack samples from the longest callback located the delay
+in the planar sweep that finds street crossings during OSM preparation. That
+callback can delay delivery of a user cancellation request. The cleanup timing
+starts once the request is delivered. Measurements are from separate brief
+runs under concurrent load, with view-layer visibility checked by the test.
+Interactive viewport frame times and steady-state whole-city throughput require
+separate measurements. The records are `nov27_bergamo_cancel_dev137/cancellation.json`
+and `nov27_bergamo_cancel_dev137_preferences/cancellation.json`.
+
+### Crossing search trial on both original extracts
+
+A test-only variant yields between sweep events, during queue initialization,
+and while assembling the diagnostic records. It publishes the ordered split
+points and the audit together after both are complete. The variant used the
+same native Blender driver and otherwise identical OSM preparation as the
+uninterrupted reference. Cancelling after the first yield succeeded for both
+extracts without publishing an incomplete crossing audit.
+
+| Extract | Longest crossing-search callback in reference | Longest with yields | Callbacks with crossing work | Segments with intersection points |
+| --- | ---: | ---: | ---: | ---: |
+| Beijing | 3.127 s | 0.038 s | 199 | 96 |
+| Bergamo | 5.835 s | 0.033 s | 359 | 150 |
+
+The hashes of every ordered split point and every diagnostic event matched
+the reference independently for each city. These background trials measured
+only the crossing-search phase under concurrent load. The normal importer
+in version 137 and its running full-city imports still use the uninterrupted
+search. The prototype is in `nov28_crossing_prototype` in the city artifacts;
+its native comparisons are `nov27_beijing_crossings_trial1/crossings.json`
+and `nov27_bergamo_crossings_trial1/crossings.json`.
+
+### Numerical prototype
+
+The numerical prototype builds the complete 752.9 m median for Beijing
+Bundle 50 from the original pavement curbs saved on November 27. The local
+development branch was synchronized to `buildings_gn` at `d968e09b`.
+
+The end of the median has two consecutive curb edges measuring 6.51 mm and
+428 mm. If their two quads share a single inward edge, the length of that
+edge must lie within a factor of eight of both curb edges. Their length ratio
+exceeds 64, so the two allowable intervals are disjoint. Moving the cut farther
+along the body leaves the same problem at the rounded end.
+
+The prototype splits each rounded end at its extreme along the median axis.
+The resulting two banks both advance along that axis. At a spacing jump above
+64 it places a computational cross-section through the existing curb vertex.
+This gives each side room to grade independently. Transverse samples start
+at a spacing derived from the two adjacent bank edges and grow towards the
+interior. Successive strips share the complete cross-section. Each strip has
+an even perimeter and passes the existing positive-quad and stored edge-ratio
+checks before assembly. The regular middle uses the existing panel builder.
+
+| Check on the original Beijing median | Result |
+| --- | --- |
+| Complete assembled grass surface | 25,872 quads in 52 panels |
+| Exterior | All 2,780 original edges reproduced exactly, one conforming disk |
+| Largest quad edge ratio | 7.9321 in double precision and 7.9320 after Blender coordinate rounding, both rounded up |
+| Self-overlap check | 88,731 candidate face pairs, zero overlaps |
+| Heights | 0 to 8 cm, original curb heights retained |
+| Steepest stored physical slope | 9.890% at both 1× and 10×, rounded up |
+| Interior drainage correction required after reconciliation | 0 m |
+
+The first elevation pass reached 40.75% on a face even though the continuous
+height field had a 9.33% slope bound. Applying the existing fixed-boundary
+height solver to the 1,366 quads in and around the two varying ends brought
+the steepest physical slope to 9.866%. The largest interior height adjustment
+was 11.4 mm. The cuts around these regions stayed exactly at crown height.
+The final measurements used the assembled mesh and its real exterior.
+
+The city artifact directory
+`artifacts/streets/beijing_bergamo_fixes_20261114/nov28_axial_reproducer/`
+contains the numerical reproducer and the production task replay. Run these commands there using
+Blender's bundled Python on Windows.
+
+```powershell
+$blenderPython = 'C:\Program Files\Blender Foundation\Blender 5.2\5.2\python\bin\python.exe'
+& $blenderPython -B -u .\city_python.py .\city_axial_assembly.py --target whole
+& $blenderPython -B -u .\city_python.py .\city_axial_heights.py
+```
+
+The input is `nov27_median50_rims.npz` in the parent directory. The two
+reports are `nov28_axial_median.json` and `nov28_axial_median_physical.json`.
+The prototype uses the real four rim chains and a minimal provider context.
+It checks the grass against itself. The neighboring pavement and the two
+complete city imports still require verification through the add-on.
+
+The production construction uses the configured spacing, original profile
+datum and crown. It retains the 50,000-face separator budget. The remaining
+qualification includes fresh city imports in both modes, with ground coverage
+enabled, and inspection of the actual source at flat and exaggerated display
+scales.
+
+The Bergamo airport regression
+`test_actual_zero_and_exaggerated_caps_keep_the_original_physical_buffer`
+passed on resumption (692.944 s). It rebuilt the stopping junction at both
+0× and 10×, retained the physical crown at flat display, checked the stored
+10% slope limit, and verified height queries against the actual grass mesh.
+The 31 source identity, Bundle scope and boundary-junction tests also passed.
+The previous full Bergamo run stopped at the system-memory reserve before it
+produced a coverage report.
+
+## November 27 boundary-junction verification
+
+The Beijing extract cuts a divided street near two original junctions on
+Xizongbu Alley. Grouping the street into a Bundle had assigned a logical
+connector to a physically open Section end. That hid one of the original
+approaches from boundary recovery. The adapter now consults the physical
+endpoint inventory before it builds the Bundle's junction patches. It can
+move the affected Bundle anchor to the original junction while retaining
+its logical identity and ordered member Sections.
+
+When two outside junctions need some of the same road, the adapter checks
+reciprocal incidence, original way direction, dimensions and coordinates.
+If the required support intervals meet, one Section joins the junctions.
+Otherwise each keeps its own disjoint interval. An inconsistent group is
+withheld as a unit.
+
+The fresh Blender intake recovered all four approaches at OSM node
+`31201265` and all three at node `4697557917`. The nodes are 120.134 m
+apart. Each junction used 10.4 m of the connecting road. On the local network
+of 24 Sections and eight junctions, Bundle 27 produced 6,336 grass quads
+with a maximum edge ratio of 7.408 (rounded up). All 58,180 faces had
+finite UVs and passed the overlap check. These figures cover the boundary
+example only. Both full-city imports still need blocking and progressive
+qualification.
+
+Two further checks used previously saved Beijing pavement. Bundle 29 now
+follows the published curbs on both sides of crossroad Section 237. Its median
+contains 5,762 quads with a maximum edge ratio of 7.474. The overlap check
+included 38,165 faces across the median and its neighboring surfaces.
+
+At the crossing of two divided roads, Bundles 42 and 43 described the same
+grass island from perpendicular directions. Its four source junctions and all
+92 exterior edges agree in both descriptions. The two separator tasks now
+publish one island of 503 quads. This requires identical complete boundaries
+and a constant physical crown. The second task depends on the first so a
+width edit invalidates both. Regression tests cover flat display, normal
+elevation and an edit after releasing published meshes.
+
+### Outstanding median end in Beijing
+
+Bundle 50 on the retained numerical input follows two monotonically advancing
+carriageway banks over a projected length of 752.9 m. The recovered transverse
+curb at its southwestern end contains 294 edges, including an edge of about
+6.5 mm. Its elevations run from the common datum to the 8 cm crown. There
+are 56 edges on the opposite end. The end curves are part of the published
+pavement. Moving a curb sample or removing it would break the shared edge.
+
+The existing quadrilateral layouts also failed on the first local panel with
+cuts 3, 5, 11 and 22.1 m from the start. The failure persists when testing
+the planar layout by itself. A smaller reproducer can use the four original
+XYZ chains in `nov27_median50_rims.npz` from the city artifacts. The first
+and last split counts retain the two curved portions and the crossroad bank.
+The next geometric question is how to connect both sides of the curved end
+to the regular longitudinal rows while gradually reducing the sample density.
+The whole-edge, positive-quad, stored aspect-ratio and physical-height checks
+remain in force.
+
+The fresh extract comparison covered 51 relevant Sections, 18 junctions
+and nine Bundles around this median. All the records were present. Their
+controls, junction incidences and Bundle membership matched. Widths differed
+by at most 0.0000002 m between the saved Blender floats and the input
+numbers. Three Sections had renumbered Street IDs. Sections 87 and 90 still
+belong to one Street and Section 98 to another. This comparison checks source
+data. The four local panel trials used the saved numerical curbs.
+
+### Bergamo finite grass closure
+
+At the airport, a free end of Section 190 closes the grass against the curb
+of junction 187. The configuration uses the separated Bundle construction.
+That construction now reconciles the physical grass heights while keeping
+the published curb, surface footprint and quad connectivity. At zero or
+exaggerated display scale it obtains its physical heights from the original
+profiles and junction surfaces. The regression for the complete stopping
+junction passed at tenfold display exaggeration, including the stored 10%
+slope limit and the shared edges with Section 93 and junction 187.
+The full test module is `tests/test_python_street_finite_free_closure.py`.
+
+## November 23 restart on the city imports
+
+Development resumed from `28148264` on `streets_development`. The focused
+results below use saved production inputs. Whole-city acceptance still
+requires fresh native imports with ground coverage and blocking/progressive
+parity.
+
+- Beijing Bundles 25 and 49 share a continuous median across two staggered
+  junctions. Section 281 is wholly inside the southern compound. Its neighbor
+  on the exposed curb is Section 285. The former single-crossroad lookup
+  failed because it asked the compound to supply a boundary edge of 281.
+  The two separator tasks now share a cut only when both source ends identify
+  the same pair of distinct junctions and the completed pavement exposes
+  uninterrupted curbs connecting both pairs of member banks. Each original
+  curb edge belongs to one side of the cut. The two meshes have 2,168 and
+  5,407 quads. Stored maximum edge ratios were 7.477 and 7.771 (rounded up).
+  The overlap check included 13 neighboring products and both separators.
+- Beijing Bundle 51 has a different end condition. Both carriageways meet one
+  compound, but a visible part of crossroad Section 156 lies between its two
+  mouths. The cap follows the two published curb chains and the same physical
+  side of that Section. It requires matching original incidences at both ends.
+- Beijing Bundle 32 contains a long median with a single 3.9 mm curb edge
+  between much longer edges. The failed whole-region chart can now partition
+  an axially monotone, constant plateau into local panels. A short edge can
+  retain a single seed quad surrounded by graded rows. Each panel cut is
+  welded and the exterior must reproduce the original whole edges. Bundles
+  32 and 51 produced 7,671 and 8,379 quads and passed their focused overlap
+  check against the saved component.
+- Bergamo compound 2857 needed the existing directional entrance-height solver
+  after planar quad grading. The saved production chart replay completed the
+  normal grading and publication path with 5,564 pavement quads, a maximum
+  entrance longitudinal slope of 2.85% (limit 3%), zero isolated interior
+  minima, and a stored maximum edge ratio of 7.873 (rounded up).
+
+The focused replay drivers `nov23_adjoining_medians.py`,
+`nov23_beijing_next.py`, and `nov23_2857_saved_chart.py` are in the city
+artifacts directory. The adjacent-Bundle and short-edge regression tests are
+in the repository. A separate divided-T fixture already exceeded its narrower
+4:1 test target at commit `28148264` (measured 7.3752); the same assertion
+still fails. Its test threshold is unchanged.
+
 ## Work and acceptance
 
 1. Preserve OSM topology at XY crossings: only original node incidence supplies
@@ -3314,3 +4432,234 @@ height contract. The cut repair is qualified for planar geometry and complete
 source coverage; complete height qualification remains pending the shared
 source-labelled-hole correction. True Bundle inner plateaus must keep their
 original heights.
+
+### Beijing Bundle 5 and Bergamo separator 2
+
+The saved Beijing Bundle 5 replay isolates a method-dispatch regression. The
+progressive builder called the inherited one-body implementation, bypassing the
+bounded split after a cell-budget failure. Both entry points now use the same
+split implementation. Each child yields through construction and overlap checks.
+On the original input the historical builder, the repaired blocking builder and
+the stepped builder produce byte-identical XYZ arrays and quad indices for both
+15,920 pavement quads and 743 separator quads. The stepped replay yielded 4,128
+times. The four bounded-body regression tests passed. This qualifies the Bundle
+replay; the full 1,075-Section Beijing component still needs a fresh import.
+
+The Bergamo separator 2 fixed-rim replay produced 1,469 quads in both modes,
+retaining all 88 rim vertices. The worst stored edge ratio was 7.77. A separate
+three-site junction (147, 148, 163) in the 688-Section component still fails
+the stored-coordinate mesh quality check.
+
+The complete three-site surface replay for Bergamo sites 147, 148 and 163 now
+passes with 8,924 pavement quads, including the normal height, drainage and
+publication stages. Two faces had exceeded the 8:1 limit only after float32
+rounding. The physical-hole chart now corrects the stored candidate locally
+and transfers the interior displacement back to the original planar mesh. Both
+precisions must pass before heights are built. All exterior and hole rims stay
+fixed. The new rounding regression and 21 related tests passed. Qualification
+of the entire 688-Section component is separate from this replay.
+
+The complete 34-Section numerical neighborhood emitted separator 2 after an
+intermediate chart rejection. An earlier probe stopped on a diagnostic file
+write at that rejection. On the 88-vertex rim, the four-sided grass fallback
+now yields during its shape iterations. The longest measured interval in that
+fallback dropped from 1.421 s to 0.034 s. All 1,469 quads and XYZ coordinates
+matched byte for byte, and 11 focused separator tests passed.
+
+The 688-Section progressive Blender replay advanced beyond surface 147 and
+rejected surface 285 before committing the component. The original three-site
+147 replay remains qualified. The next failure is independently reproducible
+from the 688-Section source capture for sites 285 and 2033, which form one
+boundary loop with one claimed strip. Adjacent original source anchors disagree
+in height or crossfall. See nov29_runtime/bergamo688_rounding1/guard/stderr.log.
+The run spanned an overnight interruption, so elapsed timing is unsuitable
+for judging responsiveness.
+
+### Bergamo 285 and 2033 contact diagnosis
+
+The footprint owns Section 141. Its two clipped style corners meet at
+(-1101.318655, -605.016721) with a signed turn of -163.713 degrees. Both
+curbs prescribe zero height. The exposed 3.5 m Section 140 and 7 m Section
+144 supply crossfalls of 0.091429 and 0.045714 respectively. Their magnitudes
+are individually below the 0.176 junction limit.
+
+The existing circle-to-lead fit recognized both source parents but found no
+allowed contact within the surviving parameter ranges [0, 0.067730345] and
+[0.932519585, 1]. The independent native-bank fit also failed at every style
+candidate from 2 m down to 0.5 m with the current mouths. Its certified
+station ranges were 18.371238 to 14.817054 on Section 140 and 0 to 3.134344
+on Section 144. These results concern the current finite footprint. A different
+extent or construction requires independent contact, source coverage, mesh,
+slope and drainage checks. The reproducible inputs are the 688-Section source
+capture and the group with members 285 and 2033.
+
+The Python solver now retries a rejected clockwise circle-to-lead join when the
+two original corners share opposite ends of one completely consumed Section.
+It follows the visible curb to the outgoing native bank, checks both original
+sector policies, and reserves tangent contacts before rebuilding the junction
+mouths. The reconstructed boundary must expose the entire circular curb and
+pass the full-width checks. The change is in `source_owned_connector_fillets.py`
+and `compound_cycles.py`.
+
+On the saved Bergamo inputs the solver selected the 2 m style radius. The
+contact stations on Sections 140 and 144 were 26.442 m and 12.415 m. The new
+mouths were at 26.617 m and 12.665 m. The focused mesh had 4,410 quads and
+a maximum measured slope of 0.16950 against the allowed 0.17600. The next
+validation is the 688-Section component in Blender, including its neighbouring
+junction mouths, followed by the outstanding city-wide checks.
+
+### November 30 smaller-component Blender checks
+
+Fresh progressive runs used the original OSM files and selected complete
+components after the normal network partition. Beijing's nine smaller
+components committed all 16 Sections and passed the stored-mesh audit with
+21,175 quads. Bergamo's 32 smaller components committed all 109 Sections and
+passed the same checks with 354,057 quads. Both runs reported no import
+errors and complete coverage of supported ground streets in their selected
+components.
+
+The Bergamo run produced 95 preview batches and showed its first preview
+after 23.16 s. Its longest callback took 17.76 s during the transition from
+compound planning to mouth evaluation. The runs shared the machine with
+other Blender validation processes, so these timings are observations under
+concurrent load. A separate run is needed to measure viewport responsiveness.
+The reports are `network.json` in
+`nov29_runtime/beijing_smaller_current_progressive1` and
+`nov29_runtime/bergamo_smaller_current_progressive1` under the city artifacts.
+The four larger component runs and complete-city qualification remain open.
+
+The focused Blender replay of the four-Section component at junction 230
+passed with 16,937 quads. A profiled callback in mouth preparation took
+22.06 s, of which 21.49 s was in the wider-approach continuation path.
+The longest profiled callback took 29.97 s in junction surface preparation.
+Source-curb boundary conditions took 29.60 s, with 21.45 s attributed to
+5,246 endpoint evaluations. The profiler and concurrent Blender runs
+affect these durations. The evidence is in
+`nov29_runtime/bergamo_mouth230_profile1/network.json` and
+`slowest_step.txt`. The synchronous source-condition API is also used
+for geometry admission. Any change to scheduling or reuse must preserve
+the original curve and port conditions, early rejection behavior, and
+the published mesh. Keep the checkout stable while the four component
+validation runs are live. Test responsiveness changes against the same
+inputs and compare the geometry and publication evidence.
+
+The 133-Section Bergamo component subsequently passed the progressive
+Blender import and stored mesh audit with 239,695 quads
+(`nov29_runtime/bergamo133_current_progressive1/network.json`).
+
+A numerical trial divided the source-curb validation loops into batches of
+eight edges. On the original four-Section junction 230 input, all 1,326 rules
+matched the synchronous calculation in type and in sampled values at the
+start, midpoint and end. Boundary XY, heights and gradients matched byte for
+byte. The source pass yielded 666 times and its longest measured interval
+was 0.141 s. This measures the numerical loop under concurrent load. The
+original defective 285 boundary still raised the same source anchor conflict
+at the identical owner pair and XY. The trial is separate from the live
+checkout. For integration, expose the generator through both the progressive
+surface builder and the chart admission path, and have the synchronous API
+drain the same generator. Compare complete mesh and UV fingerprints, rejection
+behavior, cancellation and Blender callbacks. Mouth preparation has a separate
+long callback and still requires qualification.
+
+The staged source-curb implementation passed 41 focused numerical tests,
+four Blender cancellation tests, and a mid-boundary close and retry check.
+The native junction 230 run matched the baseline source records, manifest,
+mesh data, UVs, metadata and whole scene fingerprint. Its longest measured
+callback moved to mouth preparation at 17.00 s. A second candidate forwards
+the existing complete-width certification yields through the local
+width-continuation fit. It passed 12 fit and source-clearance tests and
+matched all the same Blender fingerprints, including 16,937 quads. Its
+longest observed callback was 11.10 s during junction surface generation.
+The baseline used profiling, and the runs shared the machine. Use these
+measurements to locate remaining delays. The candidate files are in this
+chat's `nov30_integrated_mouth` directory along with the original file
+hashes in `sources.json`. The second run's evidence is
+`nov29_runtime/bergamo230_mouth_candidate1/network.json`. Three large
+component runs still use the checkout baseline and check that the source
+files match at completion.
+
+Profiling the remaining junction 230 callback identified boundary-jet
+polynomial compilation. The third candidate uses the same per-rule compilation
+with checkpoints between rules and pieces. All 18 focused field and surface
+tests passed. The corrected Blender replay
+(`nov29_runtime/bergamo230_field_candidate2/network.json`) passed and matched
+all baseline fingerprints, including the 16,937 quads and all UV layers.
+Its longest callback was 5.02 s under concurrent load.
+
+Junction 230 uses the regular compound surface path. A separate numerical
+replay of the source-contact path used the captured Bergamo junction 468
+closure. Both runs produced 13,108 quads and identical XYZ, topology and rim
+hashes. The candidate still had a 23.89 s numerical interval, so this replay
+establishes geometry parity for the alternate path and leaves its longest
+delay unresolved. The complete candidate and base file hashes are in the
+chat's `nov30_integrated_field` directory.
+
+The junction 468 profile identified a synchronous fixed-rim chart invocation
+inside the progressive sector chart. The revised candidate forwards the
+existing steps for the same chart constructors in the same order, and also
+forwards the source-curb steps in the contact surface. A replay of the same
+capture matched the earlier XYZ, face and rim hashes for all 13,108 quads.
+Its longest measured numerical interval was 2.20 s, compared with 23.89 s in
+the preceding unprofiled run. These are numerical intervals under concurrent
+load. The cumulative candidate is in `nov30_integrated_sectors`.
+
+## Bergamo staggered separator end
+
+The complete progressive run for the 1,255-Section Bergamo component reached
+separator 21 and failed because the exposed curbs continued onto different
+trunk roads. The replay of the local source records reproduced the same
+failure at intersections 237 and 167. The opposite end has an original
+transverse Section and uses the existing construction.
+
+The Python backend now handles the staggered end when both complete Bundle
+members reach their authored ends at different junctions. A published curb
+must cross the opposite member's mouth plane exactly once, before the curb
+reaches its next mouth. The grass connector joins an existing curb sample to
+the opposite mouth's inner bank and must point away from the carriageway.
+The published road and junction vertices supply the pavement-adjacent rim.
+If needed, one grass connector interval is added for even rim parity.
+
+The captured separator and its neighboring meshes passed overlap checks in
+calculation precision and Blender storage coordinates. The separator has
+8,913 quads, a 9.99% maximum physical slope and a 7.79 maximum stored edge
+ratio. The full component is being rechecked in Blender after integrating
+the separator and the progressive source-curb and sector scheduling changes.
+The junction 318 corner-fitting trial still requires its final mesh result.
+
+## Bergamo tight bend and retained crown
+
+The progressive import of the 1,255-Section component reached Blender mesh
+publication and rejected road 955 because its stored quad edge ratio exceeded
+8:1. The returning Section uses a continuation tangent at its entrance.
+On the inside of its tightest bend, the offset curb advances much less than
+the centerline over the same station interval. Tightening longitudinal
+sampling alone left inner curb chords too short for the regular transverse
+spacing.
+
+The candidate retains the existing longitudinal and transverse sampling on
+accepted roads. If regular transverse spacing still fails after the
+curvature-based longitudinal retry, the candidate can move interior profile
+samples closer to the affected curb. This displacement fades towards both
+ends. The centerline, curb curves, crown, mouth rows and profile function
+are retained. Elevation and transverse UV coordinates are evaluated at the
+actual sample positions. The fallback checks signed corner areas, edge
+ratios, corner angles and physical slopes in calculation and Blender
+storage precision. Bundle members retain their shared sampling contract.
+
+The road 955 replay used the continuation frame and the saved junction
+mouth. The carriageway builder produced 1,120 quads, a 6.293:1 maximum stored
+edge ratio and a continuous curb approximation error bound below 5 mm.
+
+The 688-Section component exposed a separate junction 483 slope failure.
+After the existing refinement is exhausted, a bounded local retry can move
+interior crown samples along a uniquely identified original source interval.
+The physical boundary and face connectivity stay fixed. The retry rebuilds
+source height guides, checks the same core samples and heights, and reruns
+elevation and publication checks. The captured junction replay retained all
+17,206 quads and reached a 16.94% maximum slope under the 17.6% limit.
+
+These are focused replays. Full Blender results for the combined candidate
+are tracked in the Bergamo `native_component_bergamo688_station_repair`
+and `native_component_bergamo1255_bend_grid` reports and the Beijing
+`native_city_beijing_grid_progressive` report under
+`artifacts/streets/beijing_bergamo_fixes_20261114/nov29_runtime`.

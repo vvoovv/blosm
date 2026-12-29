@@ -37,6 +37,21 @@ class SourceNormalRecoveryTests(unittest.TestCase):
                     np.testing.assert_array_equal(first.xy[list(port.vertices)],last.xy[list(other.vertices)])
                     np.testing.assert_array_equal(first.heights[list(port.vertices)],last.heights[list(other.vertices)])
 
+    def test_early_energy_chart_keeps_a_qualified_layout_and_both_strip_proofs(self):
+        from tested_python_streets.physical_hole_recovery import build_steps
+        from tested_python_streets.updates import drain_steps
+        context, group = prepare(triangle(2.))
+        chart = CompoundQuadChart(context.patterns)
+        expected = build(chart, group, context, [])
+        actual = drain_steps(build_steps(chart, group, context, [], energy_first=True))
+        proof = actual.metadata['source_normal_recovery']
+        self.assertTrue(proof['energy_first'])
+        for key in ('original_width_proof', 'final_width_proof', 'stored_checks'):
+            self.assertEqual(proof[key], expected.metadata['source_normal_recovery'][key])
+        for before, after in ((expected, actual), (expected.holes[1], actual.holes[1])):
+            np.testing.assert_array_equal(before.mesh.xyz, after.mesh.xyz)
+            np.testing.assert_array_equal(before.mesh.quads, after.mesh.quads)
+
     def test_absent_claims_bad_source_coverage_and_cell_budget_do_not_qualify(self):
         context,group=prepare(triangle(2.));chart=CompoundQuadChart(context.patterns)
         with self.assertRaisesRegex(ValueError,'actual consumed'):

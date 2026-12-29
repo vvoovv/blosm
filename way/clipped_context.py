@@ -120,11 +120,16 @@ class ClippedSourceContext:
         return deepcopy(self._report)
 
 
-def resolve_open_ends(context, streets, retained_streets=()):
+def resolve_open_ends(context, streets, retained_streets=(), *, free_endpoints=()):
     """Address final Street/Section ends by exact source incidence and parameter."""
     result = deepcopy(context)
     if not result: return result
     if result.get('version') != 1: raise ValueError('Unknown clipped source context version')
+    # Bundle aggregation may assign a logical connector to a physically open
+    # member. Only the pre-aggregation owner can establish that exception.
+    physical_free = {(ep['street_id'], ep['terminal_id'], ep['end'])
+                     for row in free_endpoints for ep in (row['endpoint'],)
+                     if ep['terminal_kind'] == 'Section'}
     index = {}
     for node in result['nodes']:
         node['open_ends'] = []
@@ -137,8 +142,10 @@ def resolve_open_ends(context, streets, retained_streets=()):
             sections = [s for s in street['items'] if s['kind']=='Section']
             if not sections: continue
             for end,junction in enumerate(street['endpoints']):
-                if junction is not None: continue
                 section = sections[0 if end==0 else -1]
+                if junction is not None and (street.get('bundle_id') is None or
+                        (street['id'], section['id'], end) not in physical_free):
+                    continue
                 source = section.get('source_segments',())
                 if not source or not section['points']: continue
                 way,first,last,start,stop = source[0 if end==0 else -1]

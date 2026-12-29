@@ -5,6 +5,7 @@ from .mesh import Assembler
 from .model import End, Key
 from .ownership import PLAN, surface_key, CurbChainUnavailable
 from .providers import Part
+from .updates import drain_steps
 
 
 class UnequalBundleVisibilityError(ValueError):
@@ -177,22 +178,95 @@ class CompoundBundleBuilder:
         return list(zip(*paired)), [continuation.record()]
 
     @staticmethod
-    def caps(context, first, second):
+    def transverse_cap(context, terminals, ends, outward, expected, *, allow_staggered=False, paired=None):
+        from .bundle_regions import endpoint_sites
+        from .bundles import Cap, _road_rim
+        curves = [context[surface_key(terminal.owner)].next_curb_mouth(endpoint, u)
+                  for terminal, endpoint, u in zip(terminals, ends, outward)]
+        (first, (sid, end), u), (last, (other, opposite), v) = curves
+        if sid == other and end == opposite and terminals[0].owner == terminals[1].owner:
+            from .scope_medians import open_cap
+            return open_cap(context, terminals[0].owner, curves, expected)
+        if sid != other and allow_staggered:
+            from .staggered_separator_caps import build
+            cap = build(context, terminals, ends, curves, expected, paired=paired)
+            if cap is not None:
+                return cap
+        if sid != other or opposite != 1 - end or v != 1. - u:
+            raise CurbChainUnavailable('The exposed curbs do not reach one transverse Section bank')
+        sites = endpoint_sites(context.network)
+        plan = context[PLAN]
+        direct = False
+        for terminal, bank_end in zip(terminals, (end, opposite)):
+            source = sites.get(End(sid, bank_end))
+            if source is None or (plan.owner(source.key) or source.key) != terminal.owner:
+                raise CurbChainUnavailable('Transverse Section ends belong to different physical junctions')
+            direct = direct or sites.get(terminal.endpoint) == source
+        # At least one original member incidence must declare this connecting
+        # road among the separator task's dependencies, including after edits.
+        if not direct:
+            raise CurbChainUnavailable('The transverse bank has no direct original member incidence')
+        coordinate = int(2 * u - 1) * (1 if end == 0 else -1)
+        middle = _road_rim(context, sid, coordinate)
+        cap = Cap(first, middle if end == 0 else middle[::-1], last[::-1], True)
+        rim = cap.rim
+        if max(np.linalg.norm(rim[i] - p) for i, p in zip((0, -1), expected)) > 1e-7:
+            raise ValueError('Transverse cap lost the original member banks')
+        cap.continuation = dict(construction='published curbs and transverse Section bank',
+                                owners=[t.owner.text() for t in terminals], crossroad=sid, coordinate=coordinate)
+        return cap
+
+    @staticmethod
+    def caps(context, first, second, shared_caps=None, *, bundle=None):
         from .bundles import BundleProvider, Cap
+        from .ownership import CompoundProduct
+        from .bundle_ends import member_ends
+        from .staggered_separator_caps import StaggeredCap, paired_members
+        authored = tuple(member_ends(m) for m in bundle.members) if bundle is not None else ()
         caps = []
         for end, (a, b) in enumerate(zip(first.terminals, second.terminals)):
+            if shared_caps and (a.endpoint, b.endpoint) in shared_caps:
+                caps.append(shared_caps[a.endpoint, b.endpoint])
+                continue
             q = first.coordinates[end], second.coordinates[end]
-            if a.owner is None or a.owner != b.owner:
+            if a.owner is None or b.owner is None:
                 caps.append(BundleProvider.cap(context, first.member, second.member, end, q))
                 continue
-            product = context[surface_key(a.owner)]
             ends = ((a.endpoint.section_id, a.endpoint.end), (b.endpoint.section_id, b.endpoint.end))
             outward = tuple(.5 * (v * (1 if e[1] == 0 else -1) + 1.) for v, e in zip(q, ends))
-            curve = product.edge_cap(*ends, *outward)
             expected = (first.member.rim[0 if end == 0 else -1], second.member.rim[0 if end == 0 else -1])
+            product = context[surface_key(a.owner)]
+            if a.owner != b.owner:
+                if isinstance(product, CompoundProduct) or isinstance(context[surface_key(b.owner)], CompoundProduct):
+                    allow_staggered = (len(authored) == 2 and not bundle.interior_section_ids
+                                       and all(m.complete for m in bundle.members)
+                                       and (a.endpoint, b.endpoint) == tuple(e[end] for e in authored))
+                    caps.append(CompoundBundleBuilder.transverse_cap(
+                        context, (a, b), ends, outward, expected, allow_staggered=allow_staggered,
+                        paired=((first.member.rim, second.member.rim), end)))
+                else:
+                    caps.append(BundleProvider.cap(context, first.member, second.member, end, q))
+                continue
+            try:
+                curve = product.edge_cap(*ends, *outward)
+            except CurbChainUnavailable:
+                if not isinstance(product, CompoundProduct):
+                    raise
+                caps.append(CompoundBundleBuilder.transverse_cap(context, (a, b), ends, outward, expected))
+                continue
             if max(np.linalg.norm(curve[i] - point) for i, point in ((0, expected[0]), (-1, expected[1]))) > 1e-7:
                 raise ValueError('Compound Bundle cap does not meet its actual member rims')
             caps.append(Cap.rounded(curve))
+        if all(cap is not None for cap in caps):
+            banks = paired_members((first.member, second.member), caps)
+            intervals = sum(len(m.rim) - 1 for m in banks)
+            intervals += sum(len(cap.rim) - 1 for cap in caps)
+            if intervals % 2:
+                from .scope_medians import ScopeCap
+                for i, cap in enumerate(caps):
+                    if isinstance(cap, (StaggeredCap, ScopeCap)):
+                        caps[i] = cap.refine_connector()
+                        break
         return caps
 
     @staticmethod
@@ -245,7 +319,24 @@ class CompoundBundleBuilder:
             owner=owner.text(), ends=ends, member_role=longer, road_edges=len(bank)-1, curb_edges=len(curb)-1)
 
     @classmethod
-    def build(cls, context, bundle):
+    def build(cls, context, bundle, *, shared_caps=None):
+        return drain_steps(cls.build_steps(context, bundle, shared_caps=shared_caps))
+
+    @classmethod
+    def build_steps(cls, context, bundle, *, shared_caps=None):
+        part = (yield from cls.raw_surface_steps(context, bundle, shared_caps=shared_caps))
+        if part is not None and any('finite_free_closure' in cap or 'paired_cut' in cap
+                                    for cap in part.metadata.get('cap_continuations', ())):
+            from .finite_free_heights import reconcile_separated
+            return reconcile_separated(context, bundle, part, shared_caps)
+        return part
+
+    @classmethod
+    def raw_surface(cls, context, bundle, *, shared_caps=None):
+        return drain_steps(cls.raw_surface_steps(context, bundle, shared_caps=shared_caps))
+
+    @classmethod
+    def raw_surface_steps(cls, context, bundle, *, shared_caps=None):
         from .bundles import BundleProvider, CenterlineRange, certify_disjoint
         paths = []
         for member in bundle.members:
@@ -280,14 +371,40 @@ class CompoundBundleBuilder:
             if any(np.min(run.member.rim[:, 2]) < datum - 1e-7 or
                    np.max(run.member.rim[:, 2]) > ceiling + 1e-7 for run in (first, second)):
                 raise ValueError('Separator continuation rim exceeds the original Bundle height envelope')
-            caps = cls.caps(context, first, second)
-            part = BundleProvider.region(context, bundle, (first.member, second.member), caps, proof + region_proof)
+            caps = cls.caps(context, first, second, shared_caps, bundle=bundle)
+            if any(cap and cap.continuation and 'paired_cut' in cap.continuation for cap in caps):
+                from .staggered_separator_caps import paired_members
+                from .bundles import _join
+                from .regions import Region, RegionUnion
+                from .scope_medians import ScopeCap
+                if any(isinstance(cap, ScopeCap) for cap in caps):
+                    raise ValueError('A paired cut cannot replace an open ground handoff')
+                banks = paired_members((first.member, second.member), caps)
+                left, right = (m.rim for m in banks)
+                head, tail = (cap.rim if cap else np.array([left[i], right[i]])
+                              for i, cap in zip((0, -1), caps))
+                loop = _join(left, tail, right[::-1], head[::-1])[:-1][::-1]
+                outlines = yield from RegionUnion().build_steps((Region(bundle.key, loop[:, :2]),))
+                if len(outlines) != 1 or len(outlines[0].xy) != len(loop):
+                    raise ValueError('Paired grass extent must have one simple unbroken rim')
+                # The finite reconciliation above replays this restriction at physical scale.
+                part = yield from BundleProvider._region_steps(context, bundle, banks, caps, proof + region_proof)
+            else:
+                part = yield from BundleProvider.region_steps(context, bundle, (first.member, second.member), caps,
+                                                             proof + region_proof, compound=True)
             assembly.add(part.mesh.xyz, part.mesh.quads)
             reports.append(part.metadata)
         if not reports:
             return None  # Every member span belongs to the compound pavement.
         mesh = assembly.mesh('grass')
+        if len(reports) == 1 and 'maximum_stored_physical_slope' in reports[0]:
+            # A single reconciled run already measured the original, including
+            # at zero display exaggeration where mesh Z cannot recover it.
+            slopes = reports[0]['physical_slopes']
+        else:
+            slopes = mesh.slope_statistics(context.network.settings.exaggeration)
         return Part(bundle.key, mesh, dict(quality=mesh.validate(), construction='junction-capped Bundle separator runs',
+            cap_continuations=[cap for run in reports for cap in run.get('cap_continuations', ())],
             runs=reports, derived_continuations=continuations,
             compound_owners=[owner.text() for owner in compound_owners(context, bundle)],
-            physical_slopes=mesh.slope_statistics(context.network.settings.exaggeration)))
+            physical_slopes=slopes))

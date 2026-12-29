@@ -111,6 +111,29 @@ def _within_capsules(first, delta, polygon, tolerance, stations, wrong):
     return True
 
 
+def _batch_stations(first, delta, polygon, edge, lengths):
+    """Pack sorted intersection parameters with a 0 and 1 for each row."""
+    offset = polygon[None, :, :] - first[:, None, :]
+    direction = delta[:, None, :]
+    determinant = cross(direction, edge)
+    # Keep the scalar norm reduction for near-parallel threshold decisions.
+    norms = np.fromiter((np.linalg.norm(d) for d in delta), float, count=len(delta))
+    valid = abs(determinant) > 1e-12*norms[:, None]*lengths
+    t = np.divide(cross(offset, edge), determinant, out=np.zeros_like(determinant), where=valid)
+    u = np.divide(cross(offset, direction), determinant, out=np.zeros_like(determinant), where=valid)
+    rows, cols = np.nonzero(valid & (t>0.) & (t<1.) & (u>=-1e-10) & (u<=1.+1e-10))
+    hits = t[rows, cols]
+    counts = np.bincount(rows, minlength=len(first)) + 1
+    offsets = np.r_[0, np.cumsum(counts)]
+    # One low endpoint per interval, plus a final sentinel. Duplicate
+    # vertex hits remain distinct, exactly as in the scalar proof.
+    low = np.zeros(offsets[-1]+1)
+    low[rows+1+np.arange(len(rows))] = hits[np.lexsort((hits, rows))]
+    high = low[1:].copy()
+    high[offsets[1:]-1] = 1.
+    return offsets, low[:-1], high
+
+
 def segments_on_polygon_side(first, last, polygon, *, inside, tolerance, classifier):
     """Apply the scalar proof to edges sharing one polygon.
 
@@ -135,16 +158,15 @@ def segments_on_polygon_side(first, last, polygon, *, inside, tolerance, classif
         hit, near = classifier(points, polygon, tolerance)
         valid = ((hit == inside) | (near >= 0))[indices.reshape(2, len(a))].all(axis=0)
         delta = b-a
-        stations = [_intersection_stations(p, d, polygon, edge, lengths) for p, d in zip(a, delta)]
-        mid = [.5*(t[:-1]+t[1:]) for t in stations]
-        counts = [len(values) for values in mid]
-        offsets = np.r_[0, np.cumsum(counts)]
-        segment = np.repeat(np.arange(len(a)), counts)
-        hit, near = classifier(a[segment]+np.concatenate(mid)[:,None]*delta[segment], polygon, 1e-10)
+        offsets, low, high = _batch_stations(a, delta, polygon, edge, lengths)
+        segment = np.repeat(np.arange(len(a)), np.diff(offsets))
+        mid = .5*(low+high)
+        hit, near = classifier(a[segment]+mid[:,None]*delta[segment], polygon, 1e-10)
         wrong = (hit != inside) & (near < 0)
         for i in np.unique(segment[wrong & valid[segment]]):
             intervals = np.flatnonzero(wrong[offsets[i]:offsets[i+1]])
-            valid[i] = _within_capsules(a[i], delta[i], polygon, tolerance, stations[i], intervals)
+            stations = np.r_[low[offsets[i]:offsets[i+1]], 1.]
+            valid[i] = _within_capsules(a[i], delta[i], polygon, tolerance, stations, intervals)
         result[start:start+len(a)] = valid
     return result
 

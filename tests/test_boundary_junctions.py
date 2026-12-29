@@ -126,6 +126,104 @@ class BoundaryJunctionTests(unittest.TestCase):
     def test_bundle_member_requires_joint_recovery(self):
         self.rejected(lambda s:s.streets[1].update(bundle_id=4),'unbundled')
 
+    def test_original_free_bundle_member_extends_its_complete_extent(self):
+        from importlib import import_module
+        mapper = import_module(m.__package__ + '.bundle_topology').PreparedBundleTopology(('residential',))
+        source = fixture()
+        street = source.streets[1]
+        street.update(bundle_id=4, endpoints=(None, 7))
+        partner = deepcopy(street)
+        partner.update(id=3, endpoints=(None, None))
+        partner['items'][0].update(id=30, points=((8.,30.,0.),(8.,0.,0.)),
+                                   source_way_ids=['other'], source_segments=[])
+        source.streets[3] = partner
+        bundle = dict(id=4, head=(1,3), tail=(1,3), head_locations=((0.,30.),(8.,30.)),
+                      tail_locations=((0.,0.),(8.,0.)), owned_streets=(1,3))
+        bundle['topology'] = mapper.read(bundle, source.streets).report()
+        source.bundles[4] = bundle
+        context = source.clipped_source_context
+        source.clipped_source_context = c.resolve_open_ends(context,source.streets.values(),
+            free_endpoints=source.junction_origins['free_endpoints'])
+        self.adapter.apply(source)
+        site, = source.junction_origins['physical']
+        self.assertEqual(site['source_osm_node_id'], 'node')
+        self.assertEqual(source.streets[1]['endpoints'], (None, 7))
+        self.assertEqual(source.bundles[4]['tail_locations'], ((0.,-1.),(8.,0.)))
+        member, other = source.bundles[4]['topology']['members']
+        self.assertTrue(member['complete'] and other['complete'])
+        anchor = member['spans'][-1]['sections'][-1]['end']
+        self.assertEqual((anchor['section_id'], anchor['segment_index'], anchor['factor']), (10,1,1.))
+        self.assertIn((1,10,1), [(e['street_id'],e['terminal_id'],e['end'])
+            for row in site['ring'] for e in row['endpoints']])
+
+    @staticmethod
+    def two_outside_sites(separation):
+        source = fixture()
+        first = source.clipped_source_context['nodes'][0]
+        second = deepcopy(first)
+        second.update(osm_node_id='b', position=(0., -1.-separation))
+        first['legs'][1]['other_position'] = second['position']
+        for leg in second['legs']:
+            # Rotate the first site's source geometry 180 degrees about the
+            # middle of the shared OSM edge, preserving opposite directions.
+            x,y = leg['other_position']
+            leg['other_position'] = (-x,-2.-separation-y)
+            if leg['other_node_id'] == 'b':
+                leg.update(other_node_id='node', other_position=first['position'], source_end=1)
+            else:
+                old = leg['other_node_id']
+                leg.update(other_node_id='far'+old, source_nodes=('far'+old, 'b'))
+        for cut, end in zip(second['incidences'], second['open_ends']):
+            sid = end['street_id']
+            street = deepcopy(source.streets[sid])
+            new = sid + 10
+            section = street['items'][0]
+            section['points'] = tuple((-x,-2.-separation-y,z) for x,y,z in section['points'])
+            xy = section['points'][-1][:2]
+            ids = ('far'+end['source_nodes'][0], 'b')
+            cut.update(source_nodes=ids, clipped_point=xy)
+            end.update(street_id=new,section_id=10*new,source_nodes=ids)
+            section.update(id=10*new, source_segments=[(end['source_way_id'],*ids,0.,cut['parameter'])])
+            street['id'] = new
+            source.streets[new] = street
+            source.junction_origins['free_endpoints'].append(dict(location=xy,endpoint=dict(
+                street_id=new,terminal_id=section['id'],end=1,terminal_kind='Section')))
+        source.clipped_source_context['nodes'].append(second)
+        return source
+
+    def test_adjacent_outside_junctions_own_each_source_interval_once(self):
+        for separation, through in ((120.,False),(14.,True)):
+            with self.subTest(separation=separation):
+                source = self.two_outside_sites(separation)
+                self.adapter.apply(source)
+                rows = source.preparation_audit['boundary_junction_recovery']['nodes']
+                self.assertEqual([r['status'] for r in rows], ['RESTORED','RESTORED'], rows)
+                spans = [s for s in source.streets.values() if s.get('source_role')=='BOUNDARY_SUPPORT']
+                self.assertEqual(len(spans), 1 if through else 2)
+                plan = p.PreparedPhysicalPorts(('residential',)).prepare(
+                    source, physical_ids=tuple(r['junction_id'] for r in rows))
+                self.assertEqual(len(plan.sites), 2)
+                if through:
+                    self.assertEqual(set(spans[0]['endpoints']), {r['junction_id'] for r in rows})
+                    self.assertFalse(source.junction_origins['selection_boundaries'])
+                else:
+                    sections = [s['items'][0] for s in spans]
+                    intervals = sorted(sorted(s['source_segments'][0][3:]) for s in sections)
+                    self.assertEqual(intervals[0][0], 0.)
+                    self.assertAlmostEqual(intervals[0][1], intervals[1][0])
+                    self.assertEqual(intervals[1][1], 1.)
+                    self.assertTrue(all(s['clip_end'] > 0 for s in sections))
+
+    def test_conflicting_shared_leg_leaves_both_original_sites_intact(self):
+        source = self.two_outside_sites(14.)
+        source.clipped_source_context['nodes'][1]['legs'][1]['other_position'] = (0.,-1.5)
+        before = deepcopy(source)
+        self.adapter.apply(source)
+        self.assertEqual(source.streets, before.streets)
+        self.assertEqual(source.junction_origins, before.junction_origins)
+        self.assertEqual([r['status'] for r in source.preparation_audit['boundary_junction_recovery']['nodes']],
+                         ['UNSUPPORTED', 'UNSUPPORTED'])
+
     def test_explicit_trim_is_not_erased(self):
         self.rejected(lambda s:s.streets[1]['items'][0].update(clip_end=1.),'explicit selection trim')
 

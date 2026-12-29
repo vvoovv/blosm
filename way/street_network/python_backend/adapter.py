@@ -47,7 +47,9 @@ class PreparedPythonAdapter:
                         raise ValueError(placement.get('reason', 'Unresolved original OSM placement'))
                     points = tuple(tuple(p[:2]) + (float(p[2]) if len(p) > 2 else 0.,) for p in item['points'])
                     sections[identity] = Section(identity, sid, points, float(item['width']),
-                        float(item.get('offset') or 0.), rise, interpolation, 0., item['category'])
+                        float(item.get('offset') or 0.), rise, interpolation, 0., item['category'],
+                        width_inferred=item.get('width_origin') == 'Lane count and style/category lane width'
+                            and not item.get('tags', {}).get('width'))
                 except (TypeError, ValueError) as exc:
                     issues.append(dict(kind='Section', id=identity, reason=str(exc)))
         sites, attached = [], set()
@@ -238,6 +240,9 @@ class PreparedPythonAdapter:
                 issues.append(dict(kind='Bundle', id=bid, reason=str(exc)))
         network = Network(network_uuid, tuple(sections.values()), tuple(sites), tuple(bundles), settings=settings,
                           connections=tuple(connections))
+        if snapshot.junction_origins.get('components') and bundles:
+            from .divided_crossings import with_crossing_origins
+            network = with_crossing_origins(network, snapshot.junction_origins, originals)
         return Adaptation(network, tuple(issues), frozenset(blocked))
 
 

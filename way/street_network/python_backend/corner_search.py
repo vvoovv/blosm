@@ -8,6 +8,18 @@ import numpy as np
 from .mesh import cross
 
 
+def _nearest_indices(squared, count):
+    """Return the prefix of a stable sort, including ties at the cutoff."""
+    flat = squared.ravel()
+    if not 0 < count < len(flat) or not np.isfinite(flat).all():
+        return np.argsort(flat, kind='stable')[:count]
+    cutoff = np.partition(flat, count - 1)[count - 1]
+    below = np.flatnonzero(flat < cutoff)
+    ordered = below[np.argsort(flat[below], kind='stable')]
+    ties = np.flatnonzero(flat == cutoff)[:count - len(ordered)]
+    return np.concatenate((ordered, ties))
+
+
 def contact_seeds(first, second, radius, *, samples=129, maximum=24, side_override=None):
     gap = np.arctan2(cross(first.direction, second.direction), first.direction @ second.direction) % (2. * np.pi)
     side = (1. if gap < np.pi else -1.) if side_override is None else side_override
@@ -19,19 +31,25 @@ def contact_seeds(first, second, radius, *, samples=129, maximum=24, side_overri
     curves = [approach.point(axis, distance) for approach, axis, distance in zip((first, second), axes, distances)]
     a, b = curves
     da, db = np.diff(a, axis=0), np.diff(b, axis=0)
-    offset = b[None, :-1] - a[:-1, None]
-    denominator = cross(da[:, None], db[None])
+    # Share the coordinate differences with the endpoint search. Only
+    # segment starts participate in the transverse intersection test.
+    dx = b[None, :, 0] - a[:, None, 0]
+    dy = b[None, :, 1] - a[:, None, 1]
+    x, y = dx[:-1, :-1], dy[:-1, :-1]
+    ax, ay = da.T
+    bx, by = db.T
+    denominator = ax[:, None] * by - ay[:, None] * bx
     valid = abs(denominator) > 1e-12 * np.maximum(1.,
         np.linalg.norm(da, axis=1)[:, None] * np.linalg.norm(db, axis=1)[None])
-    u = np.divide(cross(offset, db[None]), denominator, out=np.zeros_like(denominator), where=valid)
-    v = np.divide(cross(offset, da[:, None]), denominator, out=np.zeros_like(denominator), where=valid)
+    u = np.divide(x * by - y * bx, denominator, out=np.zeros_like(denominator), where=valid)
+    v = np.divide(x * ay[:, None] - y * ax[:, None], denominator, out=np.zeros_like(denominator), where=valid)
     hits = np.argwhere(valid & (u >= 0.) & (u <= 1.) & (v >= 0.) & (v <= 1.))
     candidates = [(axes[0][i] + u[i, j] * (axes[0][i+1] - axes[0][i]),
                    axes[1][j] + v[i, j] * (axes[1][j+1] - axes[1][j])) for i, j in hits]
     # Tangent contacts can lack a transverse sampled intersection. The nearest
     # bounded pairs provide a few additional guesses, never an acceptance test.
-    squared = np.sum((a[:, None] - b[None]) ** 2, axis=2)
-    nearest = np.argsort(squared.ravel(), kind='stable')[:min(4, maximum)]
+    squared = dx * dx + dy * dy
+    nearest = _nearest_indices(squared, min(4, maximum))
     candidates.extend((axes[0][i], axes[1][j]) for i, j in zip(*np.unravel_index(nearest, squared.shape)))
     candidates.sort(key=lambda pair: (max(0., pair[0]) + max(0., pair[1]),
                                        max(pair), pair[0], pair[1]))

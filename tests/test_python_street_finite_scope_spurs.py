@@ -1,6 +1,7 @@
 """Open finite ground scope cuts beside a supported continuing road."""
 from dataclasses import replace
 import unittest
+from unittest.mock import patch
 import numpy as np
 import _python_street_package
 from tested_python_streets import model
@@ -9,6 +10,8 @@ from tested_python_streets.conditions import BoundaryConditions
 from tested_python_streets.compound_surfaces import CompoundSurfaceBuilder
 from tested_python_streets.mesh import Mesh
 from tested_python_streets.ownership import PLAN,surface_key
+from tested_python_streets.source_curb_conditions import SourceCurbConditions, SourceCurbConditionUnavailable
+from tested_python_streets.updates import BuildContext, drain_steps
 
 
 def fixture(*,split=True,mode=3):
@@ -100,6 +103,44 @@ class FiniteScopeSpurTests(unittest.TestCase):
 
     def test_original_topology_profiles_uvs_and_float32_mesh(self):
         self.qualify(fixture())
+
+    def test_scope_lead_provenance_and_stationary_contact(self):
+        network = fixture()
+        engine = PythonMeshBackend(network.settings)
+        update = engine.prepare(network)
+        owner = model.Key('intersection',1)
+        group = update.products[PLAN].by_site[owner]
+        context = BuildContext(network, update.products, engine.patterns)
+        resolver = SourceCurbConditions(context,group)
+        lead = group.physical_layout.boundaries[0]
+        rule = resolver.source_rule(owner,0,0.,1.)
+        heights, gradients = rule.sample(np.array([0.,.5,1.]))
+        np.testing.assert_allclose(heights,0.,atol=1e-12)
+        np.testing.assert_allclose(np.linalg.norm(gradients,axis=1),[.32/7.,.16/7.,0.],atol=1e-12)
+        support = model.Key('scope_ground_support',owner.id)
+        bank = resolver.sources[support].layout.boundaries[1]
+        for key,index,curve in ((owner,0,lead),(support,1,bank)):
+            for attr,value in (('side',-curve.side),('start',curve.start+.01)):
+                with self.subTest(key=key,attr=attr), patch.object(curve,attr,value):
+                    with self.assertRaises(SourceCurbConditionUnavailable):
+                        SourceCurbConditions(context,group).source_rule(key,index,0.,1.)
+        with self.assertRaises(SourceCurbConditionUnavailable):
+            resolver._scope_lead(model.Key('intersection',99),0,lead,0.,1.)
+
+    def test_cooperative_and_blocking_products_match(self):
+        network = fixture()
+        blocking = PythonMeshBackend(network.settings).prepare(network)
+        cooperative = drain_steps(PythonMeshBackend(network.settings).prepare_steps(network))
+        self.assertEqual(blocking.task_fingerprints,cooperative.task_fingerprints)
+        self.assertEqual(blocking.products.keys(),cooperative.products.keys())
+        for key,part in blocking.products.items():
+            mesh = getattr(part,'mesh',None)
+            if mesh is None:
+                continue
+            other = cooperative.products[key].mesh
+            np.testing.assert_array_equal(mesh.xyz,other.xyz)
+            np.testing.assert_array_equal(mesh.quads,other.quads)
+            np.testing.assert_array_equal(mesh.uv_layers['UVMap'],other.uv_layers['UVMap'])
 
     def test_source_reversal_exact_and_reflected_ground_geometry(self):
         exact=fixture(split=False,mode=0)

@@ -5,8 +5,42 @@ from .fixed_rim_bands import BandedSeparatorChart, _qualified
 from .hole_banded_chart import audit
 from .mesh import Mesh, publication_coordinates
 from .model import Key
-from .quad_charts import ChartResult
-from .validation import validate_overlaps
+from .quad_charts import ChartResult, LayeredQuadChart
+from .updates import drain_steps
+from .validation import validate_overlaps, validate_overlaps_steps
+
+
+class RefinedSeparatorLayers(LayeredQuadChart):
+    """Fit a denser interior layer grid and refine its elongated interior cells."""
+
+    def build(self, boundary):
+        return drain_steps(self.build_steps(boundary))
+
+    def build_steps(self, boundary):
+        from .interior_quad_refinement import InteriorQuadRefinement
+        from .quality_correction import QuadShapeCorrection
+
+        seed = yield from super().build_steps(boundary, require_quality=False)
+        mesh = seed.mesh
+        mesh.material = 'grass'
+        mesh.seams = {0: np.arange(len(boundary))}
+        correction = QuadShapeCorrection(max_iterations=1000, max_cells=self.max_cells,
+                                         minimum_sine=1e-6, target_sine=1e-5)
+        mesh, _ = yield from correction.improve_steps(mesh)
+        if not _qualified(mesh):
+            refinement = InteriorQuadRefinement(self.patterns, max_cells=self.max_cells)
+            mesh, _, _ = yield from refinement.improve_steps(mesh)
+        rim = mesh.seams[0]
+        if not np.array_equal(mesh.xyz[rim, :2], boundary):
+            raise ValueError('Interior separator refinement displaced its source rim')
+        order = np.r_[rim, np.setdiff1d(np.arange(len(mesh.xyz)), rim)]
+        mesh = Mesh(mesh.xyz[order], np.argsort(order)[mesh.quads], 'grass',
+                    seams={0: np.arange(len(boundary))})
+        certificate = audit(mesh, boundary)
+        for candidate in (mesh, mesh.with_positions(publication_coordinates(mesh.xyz, 1., physical=True))):
+            yield from validate_overlaps_steps({Key('grass', 0): candidate})
+        return ChartResult(mesh, dict(construction='refined interior separator layers',
+            rim_certificate=certificate, interior_spacing=self.spacing))
 
 
 class LocalSeparatorBands(BandedSeparatorChart):
@@ -21,12 +55,22 @@ class LocalSeparatorBands(BandedSeparatorChart):
         short = lengths < np.median(lengths) / 32
         starts = np.flatnonzero(short & ~np.roll(short, 1))
         size = int(np.sum(short))
-        if len(starts) != 1 or not 2 <= size <= min(32, count - 4):
+        if len(starts) != 1 or not 1 <= size <= min(32, count - 4):
             raise ValueError('Local separator bands need one compact run of short edges')
         run = (int(starts[0]) + np.arange(size + 1)) % count
+        for sources, patch, interface in self._patch_choices(xy, lengths, run):
+            try:
+                return self._fill(xy, sources[0], sources[-1], run, patch, interface)
+            except ValueError:
+                continue
+        raise ValueError('No local separator bands met the fixed-rim quality and coverage checks')
+
+    def _patch_choices(self, xy, lengths, run):
+        count, size = len(xy), len(run) - 1
         left, right = int(run[0]), int(run[-1])
         before, after = (left - 1) % count, (right + 1) % count
-        local = xy[np.r_[before, run, after]]
+        sources = np.r_[before, run, after]
+        local = xy[sources]
         chord = xy[right] - xy[left]
         half = .5 * np.linalg.norm(chord)
         if half <= 1e-8 or min(lengths[before], lengths[right]) < 8 * max(lengths[run[:-1]]):
@@ -43,17 +87,14 @@ class LocalSeparatorBands(BandedSeparatorChart):
         # Try a small family of radial growth rates. All physical bank vertices,
         # including the two long adjacent edges, stay fixed in every candidate.
         levels = int(np.clip(round(np.log2(max(radii) / half)), 3, 8))
+        shapes = (((1.75,1.6),(2.,1.6),(2.,1.2),(3.,1.4)) if size == 1 else
+                  ((1.4,.45),(1.3,.5),(1.2,.55),(1.15,.65),(1.,.85)))
         for layers in dict.fromkeys((levels, min(8, levels+1), max(3, levels-1))):
-            for inner_radius, aspect in ((1.4,.45),(1.3,.5),(1.2,.55),(1.15,.65),(1.,.85)):
+            for inner_radius, aspect in shapes:
                 patch, interface = self._patch(local, center, tangent, inward, radii, angles,
                                                half * inner_radius, layers, aspect)
-                if not _qualified(patch):
-                    continue
-                try:
-                    return self._fill(xy, before, after, run, patch, interface)
-                except ValueError:
-                    continue
-        raise ValueError('No local separator bands met the fixed-rim quality and coverage checks')
+                if _qualified(patch):
+                    yield sources, patch, interface
 
     @staticmethod
     def _patch(local, center, tangent, inward, radii, angles, inner_radius, layers, aspect):
@@ -62,8 +103,14 @@ class LocalSeparatorBands(BandedSeparatorChart):
         faces = []
         for j, f in enumerate(np.linspace(0., 1., layers)):
             axes = radii**f * inner_radius**(1.-f)
-            margin = 1.05 * (1.-f)
+            margin = (1. if len(local) == 4 else 1.05) * (1.-f)
             theta = np.linspace(angles[0]-margin, angles[1]+margin, len(old))
+            if len(local) == 4:
+                # Concentrate angular samples near the fixed endpoints. The
+                # previous ring must stay inside the new endpoint cells.
+                u = np.linspace(0.,1.,len(old))
+                u = .5*np.where(u <= .5,(2*u)**1.2,2-(2*(1-u))**1.2)
+                theta = (angles[0]-margin)*(1.-u)+(angles[1]+margin)*u
             scale = np.linspace(*axes, len(old))[:, None]
             arc = center + scale*(np.cos(theta)[:, None]*tangent +
                                   np.sin(theta)[:, None]*inward*aspect**(1.-f))
@@ -79,7 +126,11 @@ class LocalSeparatorBands(BandedSeparatorChart):
             # endpoint with a full quad while its radial edges grow longer.
             faces.append((old[0], old[1], row[2], row[1]))
             faces.extend((old[i], old[i+1], row[i+2], row[i+1]) for i in range(1, len(old)-2))
-            faces.append((old[-2], old[-1], row[-2], row[-3]))
+            # A single short source edge needs one seed quad. The two
+            # endpoint cells coincide on this first row; later rows have
+            # at least three edges and distinct endpoint cells.
+            if len(old) > 2:
+                faces.append((old[-2], old[-1], row[-2], row[-3]))
             old = row
         xyz = np.column_stack((points, np.zeros(len(points))))
         return Mesh(xyz, np.asarray(faces)), np.asarray(old[1:-1])
@@ -99,9 +150,17 @@ class LocalSeparatorBands(BandedSeparatorChart):
 
 def _complete_disk(chart, xy, points, faces, outer, **metadata):
     """Weld the core by index and certify the entire disk against its original rim."""
-    core = BandedSeparatorChart(chart.patterns, spacing=chart.spacing,
-        interior_spacing=chart.interior_spacing, max_cells=chart.max_cells-len(faces),
-        bands=chart.bands).build(points[outer]).mesh
+    budget = chart.max_cells-len(faces)
+    try:
+        core = BandedSeparatorChart(chart.patterns, spacing=chart.spacing,
+            interior_spacing=chart.interior_spacing, max_cells=budget,
+            bands=chart.bands).build(points[outer]).mesh
+    except ValueError:
+        if metadata.get('short_intervals') != 1:
+            raise
+        from .separator_surfaces import PartitionedSeparatorChart
+        core = PartitionedSeparatorChart(chart.patterns,spacing=chart.spacing,
+            interior_spacing=chart.interior_spacing,max_cells=budget).build(points[outer]).mesh
     core_indices = np.r_[outer, len(points) + np.arange(len(core.xyz)-len(outer))]
     points = np.vstack((points, core.xyz[len(outer):, :2]))
     mesh = Mesh(np.column_stack((points, np.zeros(len(points)))),
@@ -112,6 +171,120 @@ def _complete_disk(chart, xy, points, faces, outer, **metadata):
         validate_overlaps({Key('grass', 0): candidate})
     return ChartResult(mesh, dict(exact_whole_boundary_edges=True, rim_certificate=certificate,
         local_quads=len(faces), **metadata))
+
+
+class MultipleLocalSeparatorBands(LocalSeparatorBands):
+    """Grade separated short curb runs together, freeing their interior interfaces."""
+
+    def build(self, boundary):
+        return drain_steps(self.build_steps(boundary))
+
+    def build_steps(self, boundary):
+        xy = np.asarray(boundary, dtype=float)
+        count = len(xy)
+        if xy.shape != (count, 2) or not 8 <= count <= 8192 or count % 2 or not np.isfinite(xy).all():
+            raise ValueError('Multiple local separator bands need a finite even rim')
+        lengths = np.linalg.norm(np.roll(xy, -1, axis=0) - xy, axis=1)
+        if np.any(lengths <= 0.):
+            raise ValueError('The physical separator rim contains a zero-length edge')
+        short = lengths < np.median(lengths) / 32
+        starts = np.flatnonzero(short & ~np.roll(short, 1))
+        if len(starts) < 2:
+            raise ValueError('The separator needs at least two separate runs of short curb edges')
+
+        covered = set()
+        choices = []
+        seed_cells = 0
+        for first in starts:
+            end = int(first)
+            while short[end]:
+                end = (end + 1) % count
+            size = (end - first) % count
+            if size > 32:
+                raise ValueError('A separator run exceeds the local band construction limit')
+            run = (first + np.arange(size + 1)) % count
+            # A patch may share a fixed endpoint with its neighbor, never a curb edge.
+            edges = (first - 1 + np.arange(size + 2)) % count
+            if covered.intersection(edges):
+                raise ValueError('Two local separator bands would occupy the same curb edge')
+            covered.update(edges)
+            yield None
+            options = list(self._patch_choices(xy, lengths, run))
+            if not options:
+                raise ValueError('A short separator run has no admissible local quad patch')
+            seed_cells += min(len(patch.quads) for _, patch, _ in options)
+            if seed_cells + 1 > self.max_cells:
+                raise ValueError('The local separator patches exceed the disk cell budget')
+            choices.append(options)
+
+        # Try a bounded family, independently of the number of short runs.
+        selections = (tuple(0 for _ in choices), tuple(len(row)-1 for row in choices),
+                      tuple((len(row)-1) * (i % 2) for i, row in enumerate(choices)),
+                      tuple((len(row)-1) * ((i+1) % 2) for i, row in enumerate(choices)))
+        for selection in dict.fromkeys(selections):
+            patches = [row[index] for row, index in zip(choices, selection)]
+            yield None
+            try:
+                return (yield from self._disk_steps(xy, patches, covered))
+            except ValueError as error:
+                last_error = error
+        raise ValueError('No multiple-run separator disk passed its fixed-rim checks') from last_error
+
+    def _disk_steps(self, xy, patches, covered):
+        from .interior_quad_refinement import InteriorQuadRefinement
+        from .quad_charts import LayeredQuadChart
+        from .quality_correction import QuadShapeCorrection
+
+        points = list(xy)
+        faces, replacements = [], {}
+        for sources, patch, interface in patches:
+            private = patch.xyz[len(sources):, :2]
+            remap = np.r_[sources, len(points) + np.arange(len(private))]
+            points.extend(private)
+            faces.extend(remap[patch.quads])
+            replacements[sources[0]] = remap[interface][:-1]
+        core_rim = []
+        for index in range(len(xy)):
+            if index in replacements:
+                core_rim.extend(replacements[index])
+            elif index not in covered:
+                core_rim.append(index)
+        core_rim = np.asarray(core_rim, dtype=np.intp)
+        points = np.asarray(points)
+        remaining = self.max_cells - len(faces)
+        if remaining < 1 or len(core_rim) < 4 or len(core_rim) % 2:
+            raise ValueError('The local separator patches leave no admissible quad core')
+        builder = LayeredQuadChart(self.patterns, spacing=self.spacing, max_cells=remaining)
+        core = (yield from builder.build_steps(points[core_rim], require_quality=False)).mesh
+        if not np.array_equal(core.xyz[:len(core_rim), :2], points[core_rim]):
+            raise ValueError('The local separator core changed a shared patch interface')
+        inside = core.xyz[len(core_rim):, :2]
+        indices = np.r_[core_rim, len(points) + np.arange(len(inside))]
+        points = np.vstack((points, inside))
+        mesh = Mesh(np.column_stack((points, np.zeros(len(points)))),
+                    np.vstack((faces, indices[core.quads])), 'grass')
+        mesh.seams = {0: np.arange(len(xy))}
+        # Only the road-facing boundary is prescribed. The provisional core and
+        # the patch rows can now move together or acquire interior quad rings.
+        correction = QuadShapeCorrection(max_iterations=1000, max_cells=self.max_cells,
+                                         minimum_sine=1e-6, target_sine=1e-5)
+        mesh, _ = yield from correction.improve_steps(mesh)
+        if not _qualified(mesh):
+            refinement = InteriorQuadRefinement(self.patterns, max_cells=self.max_cells)
+            mesh, _, _ = yield from refinement.improve_steps(mesh)
+            seam = mesh.seams[0]
+            order = np.r_[seam, np.setdiff1d(np.arange(len(mesh.xyz)), seam)]
+            mesh = Mesh(mesh.xyz[order], np.argsort(order)[mesh.quads], 'grass')
+            mesh.seams = {0: np.arange(len(xy))}
+        if len(mesh.quads) > self.max_cells or not np.array_equal(mesh.xyz[:len(xy), :2], xy):
+            raise ValueError('A multiple-run separator lost its physical rim or exceeded the cell budget')
+        certificate = audit(mesh, xy)
+        stored = mesh.with_positions(publication_coordinates(mesh.xyz, 1., physical=True))
+        for candidate in (mesh, stored):
+            yield from validate_overlaps_steps({Key('grass', 0): candidate})
+        return ChartResult(mesh, dict(construction='jointly graded fixed-rim separator',
+            rim_certificate=certificate, exact_whole_boundary_edges=True,
+            short_runs=len(patches), local_quads=len(faces)))
 
 
 class PointedSeparatorChart(BandedSeparatorChart):

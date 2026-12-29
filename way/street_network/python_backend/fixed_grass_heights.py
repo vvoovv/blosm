@@ -18,16 +18,21 @@ class FixedGrassCornerSlopeError(ValueError):
         self.faces = faces
 
 
-def boundary_mask(mesh):
+def boundary_edges(mesh):
     edges = np.sort(np.stack((mesh.quads, np.roll(mesh.quads, -1, axis=1)),
                              axis=-1).reshape(-1, 2), axis=1)
     unique, counts = np.unique(edges, axis=0, return_counts=True)
     if not len(counts) or counts.max() > 2:
         raise ValueError('Fixed grass needs a manifold quad boundary')
-    fixed = np.zeros(len(mesh.xyz), dtype=bool)
-    fixed[np.unique(unique[counts == 1])] = True
-    if not fixed.any():
+    exterior = unique[counts == 1]
+    if not len(exterior):
         raise ValueError('Fixed grass needs fixed boundary outlets')
+    return exterior
+
+
+def boundary_mask(mesh):
+    fixed = np.zeros(len(mesh.xyz), dtype=bool)
+    fixed[boundary_edges(mesh)] = True
     return fixed
 
 

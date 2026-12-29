@@ -1,4 +1,5 @@
 """Direct quad pavement and separator bodies with a merged entrance."""
+from .updates import drain_steps
 import numpy as np
 from types import SimpleNamespace
 from .bundle_angular_island_chain import MultiIslandSurfaceBuilder
@@ -6,7 +7,7 @@ from .bundle_angular_open_islands import OpenAngularIsland, gap_intervals, clip_
 from .bundle_merged_islands import OpenRunIsland
 from .mesh import Assembler, Mesh
 from .model import Key
-from .validation import validate_overlaps
+from .validation import validate_overlaps_steps
 
 
 class MergedBodyCellBudgetError(ValueError):
@@ -20,6 +21,9 @@ class MergedRunBody:
     max_cells = 8000
 
     def build_between(self, context, bundle, approach, cuts, *, namespace):
+        return drain_steps(self.build_between_steps(context, bundle, approach, cuts, namespace=namespace))
+
+    def build_between_steps(self, context, bundle, approach, cuts, *, namespace):
         """Mesh between two actual prepared common fibres.
 
         Each supplied cut is an authoritative outer-to-crest half profile.
@@ -29,7 +33,7 @@ class MergedRunBody:
         """
         from .bundle_common_fibres import CommonFibreCuts
         prepared = CommonFibreCuts(approach.frame_chart, approach.field, cuts, namespace)
-        result = self.build(context, bundle, approach, prepared.cuts[0, 0],
+        result = yield from self.build_steps(context, bundle, approach, prepared.cuts[0, 0],
                             _prepared_cuts=prepared)
         from .drainage import BoundaryDrainage
         from .four_side_charts import quality
@@ -65,6 +69,10 @@ class MergedRunBody:
         return unique[counts == 1]
 
     def build(self, context, bundle, approach, merged_cut, *, remote_inset=8., remote_station=None, remote_cuts=None,
+              _prepared_cuts=None):
+        return drain_steps(self.build_steps(context, bundle, approach, merged_cut, remote_inset=remote_inset, remote_station=remote_station, remote_cuts=remote_cuts, _prepared_cuts=_prepared_cuts))
+
+    def build_steps(self, context, bundle, approach, merged_cut, *, remote_inset=8., remote_station=None, remote_cuts=None,
               _prepared_cuts=None):
         field, frame, settings = approach.field, approach.frame_chart, context.network.settings
         # R1 retains the compact default budget. A requested finer mesh has a
@@ -107,7 +115,7 @@ class MergedRunBody:
             for distance in (.5,5./7.,1.,9./7.):
                 try:
                     island = OpenAngularIsland(domain)
-                    mesh, boundary, report = island.build(a,b,roots,index,distance=distance)
+                    mesh, boundary, report = yield from island.build_steps(a,b,roots,index,distance=distance)
                     break
                 except ValueError as error:
                     failures.append(str(error))
@@ -118,7 +126,7 @@ class MergedRunBody:
                 for distance in (.5,5./7.,1.,9./7.):
                     try:
                         island=OpenRunIsland(domain)
-                        mesh,boundary,report=island.tiled(a,b,roots,index,distance=distance,shear=.2)
+                        mesh,boundary,report=yield from island.tiled_steps(a,b,roots,index,distance=distance,shear=.2)
                         report['selection']='local tiles after all established open-island choices'
                         break
                     except ValueError as error:
@@ -210,7 +218,7 @@ class MergedRunBody:
                 hk[::-1]+names[1:]+tk[1:])
             name = f'merged run {role}/body'
             boundary = builder.balanced_physical(boundary,seams[role],name)
-            mesh,keys,report = builder._direct_single(frame,field,boundary,seams[role],name)
+            mesh,keys,report = yield from builder._direct_single_steps(frame,field,boundary,seams[role],name)
             if not set(hk+tk) <= set(keys):
                 raise ValueError('Merged run dropped a mandatory body-cut sample')
             for i,key in enumerate(keys):
@@ -248,7 +256,7 @@ class MergedRunBody:
         payloads = {Key('body_probe',0):pave}
         if grassy is not None:
             payloads[Key('grass_probe',0)] = grassy
-        overlap = validate_overlaps(payloads,cell_size=2.)
+        overlap = yield from validate_overlaps_steps(payloads,cell_size=2.)
         self.pavement_keys = [None]*len(pave.xyz)
         for key,at in pavement.lookup.items():
             self.pavement_keys[at] = key

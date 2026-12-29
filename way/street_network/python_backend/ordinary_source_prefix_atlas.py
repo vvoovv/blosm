@@ -178,7 +178,9 @@ def _complete_profile_signature(context, group):
     site, ends, sources = _inventory(context, group)
     ranges = _ranges(context, group.physical_layout.source_cycle_full_width_proof)
     dependencies = tuple(sorted({site, *(Key(kind, sid) for sid in sources for kind in ('path', 'profile'))}))
-    return (ORDINARY_PREFIX_CHART_POLICY, context.network.uuid, site.text(), tuple((end.section_id, end.end) for end in ends),
+    # Both prefix signatures describe geometry across imports. The runtime
+    # scopes and Update coordinator separately enforce network ownership.
+    return (ORDINARY_PREFIX_CHART_POLICY, site.text(), tuple((end.section_id, end.end) for end in ends),
             ranges, _physical_token(group), tuple((key.text(), context.digest(key)) for key in dependencies))
 
 
@@ -198,7 +200,43 @@ class OrdinarySourcePrefixCuts(PhysicalHoleCuts):
         return set(self.axes), set(self.axes)
 
 
-def _complete_profile_steps(parent, group, context, previous):
+class _SplitTrial:
+    """Per-surface trial. A normal may reach no compatible pair of curbs."""
+    fitted = False
+
+    def axes(self, scope, cadence):
+        if cadence == 1:
+            for axes in scope.candidates():
+                if self.fitted:
+                    return
+                if len(axes) == 1:
+                    yield axes
+
+    def reserve(self, samples):
+        from .partition import QuadChartGradingError
+        if self.fitted or len(samples.rims) < 2:
+            raise QuadChartGradingError('Early prefix needs a new, nontrivial partition')
+        self.fitted = True
+
+
+class _PrefixBlocks:
+    """Check the sampled partition before any leaf fitting or rotation."""
+    def _block_steps(self, group, partition, samples, radial, require_quality):
+        if self.split_trial is not None:
+            self.split_trial.reserve(samples)
+        return (yield from super()._block_steps(group, partition, samples, radial, require_quality))
+
+
+def first_split_steps(parent, group, context):
+    """Try one admitted prefix atlas. Leave all cadence retries to recovery."""
+    construct = _native_prefix_steps if native_eligible(group) else _complete_profile_steps
+    result = yield from construct(parent, group, context, 'early normal partition', trial=_SplitTrial())
+    if result is None:
+        raise OrdinarySourcePrefixUnavailable('No authorized source axis for early partition')
+    return result
+
+
+def _complete_profile_steps(parent, group, context, previous, *, trial=None):
     from .cycle_dimensional_retry import certify_layout
     from .partition import CompoundPartitioner
     from .source_cycle_atlas import SourceCycleEnergyChart
@@ -206,13 +244,15 @@ def _complete_profile_steps(parent, group, context, previous):
     from .mesh import publication_coordinates
     scope = OrdinarySourcePrefixScope.build(context, group)
 
-    class PrefixChart(SourceCycleEnergyChart):
+    class PrefixChart(_PrefixBlocks, SourceCycleEnergyChart):
+        split_trial = trial
+
         def _ordinary_source_prefix_steps(self, group, context, previous):
             raise OrdinarySourcePrefixUnavailable('Ordinary prefix charts cannot recursively retry themselves')
 
     failures = []
     for cadence in (1, 2):
-        for axes in scope.candidates():
+        for axes in (trial.axes(scope, cadence) if trial else scope.candidates()):
             policy = OrdinarySourcePrefixCuts(scope, axes, cadence_multiplier=cadence,
                 spacing=parent.spacing, source_corridors=True, allow_filled=True,
                 computational_extensions=True, existing_vertices=True)
@@ -431,13 +471,13 @@ def signature(context, group):
         return _complete_profile_signature(context, group)
     values = _native_prefix_inventory(context, group)
     site, ends, ranges, dependencies, _, tokens, profiles, axes, records = values
-    return (NATIVE_ORDINARY_PREFIX_CHART_POLICY, context.network.uuid, site.text(),
+    return (NATIVE_ORDINARY_PREFIX_CHART_POLICY, site.text(),
             tuple((end.section_id, end.end) for end in ends), ranges, axes,
             _physical_token(group), tokens, profiles, records,
             tuple((key.text(), context.digest(key)) for key in dependencies))
 
 
-def _native_prefix_steps(parent, group, context, previous):
+def _native_prefix_steps(parent, group, context, previous, *, trial=None, local_rows=False):
     from .cycle_dimensional_retry import certify_layout
     from .partition import CompoundPartitioner, QuadChartGradingError
     from .source_cycle_atlas import SourceCycleEnergyChart
@@ -454,18 +494,27 @@ def _native_prefix_steps(parent, group, context, previous):
                      QuadChartQualityError, QuadChartGradingError, VisibilityKernelError,
                      VisibilityCutFamilyError, PhysicalHoleCutError)
 
-    class NativePrefixChart(SourceCycleEnergyChart):
+    class NativePrefixChart(_PrefixBlocks, SourceCycleEnergyChart):
+        split_trial = trial
+
+        def _correct_steps(self, mesh, *, retry_rotations=False):
+            if self.local_rows:
+                from .local_prefix import correct_steps
+                return (yield from correct_steps(mesh, super()._correct_steps, self.max_cells))
+            return (yield from super()._correct_steps(mesh, retry_rotations=retry_rotations))
+
         def _ordinary_source_prefix_steps(self, group, context, previous):
             raise NativePrefixAuthorityError('Native prefix charts cannot recursively retry themselves')
 
     for cadence in (1, 2):
-        for axes in scope.candidates():
+        for axes in (trial.axes(scope, cadence) if trial else scope.candidates()):
             policy = NativeOrdinarySourcePrefixCuts(scope, axes, cadence_multiplier=cadence,
                 spacing=parent.spacing, source_corridors=True, hole_bridges=True, allow_filled=True,
                 computational_extensions=True, existing_vertices=True)
             chart = NativePrefixChart(parent.patterns, spacing=parent.spacing, max_cells=parent.max_cells,
                 quality_iterations=min(100, parent.quality_iterations), four_sided=True, recover_grass=True,
                 partitioner=CompoundPartitioner(policy=policy, require_visibility=False))
+            chart.local_rows = local_rows
             try:
                 result = yield from chart.build_steps(group, context)
             except computational as failure:
@@ -490,6 +539,8 @@ def _native_prefix_steps(parent, group, context, previous):
                 try:
                     height = yield from admission_steps(parent.source_height_admission, result.partition.group, result)
                 except ValueError as failure:
+                    if local_rows:
+                        raise QuadChartGradingError('Local prefix failed its height check') from failure
                     raise NativePrefixAuthorityError('Native prefix source-height admission refused: '+str(failure)) from failure
             result.metadata = dict(result.metadata, ordinary_source_prefix_atlas=dict(
                 policy=NATIVE_ORDINARY_PREFIX_CHART_POLICY, original_site=scope.site.text(),

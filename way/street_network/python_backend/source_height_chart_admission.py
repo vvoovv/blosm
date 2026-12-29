@@ -47,7 +47,7 @@ class SourceHeightChartAdmission:
 
     def check_steps(self, group, chart):
         builder, context = self.builder, self.context
-        conditions, _, limit = builder.boundary_conditions(group, context)
+        conditions, _, limit = yield from builder.boundary_condition_steps(group, context)
         # Necessary row feasibility does not need an interior field or a jet
         # approximation. Give free nodes an arbitrary allowed height; only
         # actual physical profile/bank nodes and exact native body targets

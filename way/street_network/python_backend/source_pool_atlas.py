@@ -1,5 +1,6 @@
 """Priority atlas only for the newly admitted measured large source pools."""
 from copy import copy
+from .updates import drain_steps
 from dataclasses import replace
 
 
@@ -30,10 +31,22 @@ def admission(group,context):
 
 
 def build(parent,group,context,certificate):
-    from .source_cycle_atlas import build as original_corridors
-    result=original_corridors(parent,group,context,[dict(
+    return drain_steps(build_steps(parent, group, context, certificate))
+
+
+def first_corridor_steps(parent, group, context, previous, *, repair_budget):
+    """A single speculative corridor. The caller retains full product fallback."""
+    certificate = admission(group, context)
+    if certificate is None or len(group.loops) < 3:
+        raise ValueError('Early corridor requires a measured pool with multiple islands')
+    return (yield from build_steps(parent, group, context, certificate, first_only=True))
+
+
+def build_steps(parent, group, context, certificate, *, first_only=False):
+    from .source_cycle_atlas import build_steps as original_corridors
+    result = yield from original_corridors(parent,group,context,[dict(
         policy='NEW_MEASURED_SOURCE_POOL_PRIORITY',ordinary_site_budget=8,
-        original_sites=len(group.members),old_default_input_class=False)])
+        original_sites=len(group.members),old_default_input_class=False)], first_only=first_only)
     result.metadata=dict(result.metadata,measured_source_pool_priority=dict(
         admission=certificate,old_eight_site_and_raw_ordinary_routes_unchanged=True,
         original_corridor_order_unchanged=True,physical_boundary_changed=False,

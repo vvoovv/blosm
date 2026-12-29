@@ -50,7 +50,8 @@ def prepare(network, products, settings):
             if samples is None:
                 samples = RoadSampling.from_metadata(part.metadata).samples(products[Key('path', key.id)], network.settings)
             samples = np.asarray(samples)
-            stations = np.repeat(samples, part.metadata['transverse_intervals']+1)
+            from ..road_layout import row_layout
+            stations = row_layout(samples, part.metadata)[0]
             if len(stations) != len(part.mesh.xyz):
                 raise ValueError('Saved road station layout is obsolete; regenerate the street mesh')
             count = max(1, int(np.ceil((samples[-1]-samples[0])/settings.control_spacing)))

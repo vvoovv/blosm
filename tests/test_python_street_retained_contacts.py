@@ -4,6 +4,7 @@ import math
 import unittest
 import numpy as np
 import _python_street_package
+from tested_python_streets.updates import drain_steps
 from tested_python_streets.model import Section,End,Intersection,Settings,Key
 from tested_python_streets.paths import Path
 from tested_python_streets.profiles import Crown
@@ -29,24 +30,27 @@ class RetainedContactTests(unittest.TestCase):
                 ends.append(End(sid,actual_end))
             for mode in ('STYLE','STRICT'):
                 site=Intersection(1649,tuple(ends),2.,radius_modes=(mode,mode))
-                planner=SimpleNamespace(sites={site.key:site},layouts={site.key:SimpleNamespace(approaches=approaches)},
+                planner=SimpleNamespace(sites={site.key:site},topology=SimpleNamespace(incidents=dict.fromkeys(ends,site.key)),
+                    layouts={site.key:SimpleNamespace(approaches=approaches),Key('intersection',2):SimpleNamespace(mouths={})},
                     context=SimpleNamespace(network=SimpleNamespace(settings=Settings())))
                 before=[a.source.points for a in approaches]
-                with self.subTest(reverse=reverse,mode=mode),self.assertRaises(RetainedCornerContactError) as caught:
-                    _local_corners(planner,(tuple(ends),))
-                error=caught.exception
-                self.assertIsInstance(error.__cause__,CornerContactError)
-                self.assertEqual((error.junction,error.first,error.last),(site.key,*ends))
-                self.assertEqual((error.radius,error.mode),(2.,mode))
-                self.assertEqual(before,[a.source.points for a in approaches])
+                with self.subTest(reverse=reverse,mode=mode):
+                    with self.assertRaises(RetainedCornerContactError) as caught:
+                        drain_steps(_local_corners(planner,(tuple(ends),)))
+                    error=caught.exception
+                    self.assertIsInstance(error.__cause__,CornerContactError)
+                    self.assertEqual((error.junction,error.first,error.last),(site.key,*ends))
+                    self.assertEqual((error.radius,error.mode),(2.,mode))
+                    self.assertEqual(before,[a.source.points for a in approaches])
 
     def test_undeclared_cross_site_pair_is_not_a_recoverable_local_contact(self):
         a=Approach(Path(Section(1,1,((0.,0.,0.),(20.,0.,0.)),width=7.)),0,Crown(.08,0.))
         b=Approach(Path(Section(2,2,((0.,0.,0.),(0.,20.,0.)),width=7.)),0,Crown(.08,0.))
-        planner=SimpleNamespace(layouts={Key('intersection',1):SimpleNamespace(approaches=(a,)),
+        planner=SimpleNamespace(topology=SimpleNamespace(incidents={End(i,0):Key('intersection',i) for i in (1,2)}),
+                                layouts={Key('intersection',1):SimpleNamespace(approaches=(a,)),
                                          Key('intersection',2):SimpleNamespace(approaches=(b,))})
         with self.assertRaisesRegex(ValueError,'one original junction') as caught:
-            _local_corners(planner,((End(1,0),End(2,0)),))
+            drain_steps(_local_corners(planner,((End(1,0),End(2,0)),)))
         self.assertNotIsInstance(caught.exception,RetainedCornerContactError)
 
     def test_equal_length_does_not_make_distinct_original_curbs_one_reversed_route(self):

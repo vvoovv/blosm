@@ -3,6 +3,7 @@ from dataclasses import replace
 from functools import lru_cache
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import numpy as np
 import _python_street_package
 from test_python_street_compounds import footprint_context
@@ -96,6 +97,16 @@ def fixture(reverse=False, angle=0., offset=(0., 0.), short_terminal=False):
 
 
 class HydratedExternalRunTests(unittest.TestCase):
+    def test_overlap_batches_visit_junction_owners_in_persistent_order(self):
+        from tested_python_streets import hydrated_external_runs as runs
+        c, bundle, spans, mouth, frame, bridge, _, _ = fixture()
+        with patch.object(runs, 'validate_overlaps_steps', wraps=runs.validate_overlaps_steps) as check:
+            HydratedExternalRunWithCap().build(c, bundle, spans, mouth, bridge.body_cut,
+                frame=frame, namespace=('external-order-test',))
+        payloads = check.call_args.args[0]
+        self.assertEqual([k.id for k in payloads if k.kind == 'physical_junction_pavement'],
+                         [100, 201, 202])
+
     def test_three_original_visits_per_role_keep_actual_profiles_and_external_cap(self):
         for reverse,angle,offset in ((False,0.,(0.,0.)),(True,.713,(1200.,-1800.))):
             with self.subTest(reverse=reverse):

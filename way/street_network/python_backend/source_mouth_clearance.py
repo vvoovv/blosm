@@ -6,7 +6,7 @@ not just that one cross-section, before assigning its pavement to the road.
 """
 import numpy as np
 
-from .finite_containment import segment_on_polygon_side
+from .finite_containment import segments_on_polygon_side
 from .finite_profile_search import _stations, advance
 from .mesh import cross
 from .model import End
@@ -17,8 +17,8 @@ from .routes import Route
 def _positive_overlap(cell, polygon, *, tolerance=1e-7):
     # All intersections partition each edge, so even a short excursion into
     # either interior is found. Boundary-only contacts keep the old mouth.
-    if any(not segment_on_polygon_side(a,b,polygon,inside=False,tolerance=tolerance)
-           for a,b in zip(cell,np.roll(cell,-1,axis=0))):
+    if not segments_on_polygon_side(cell, np.roll(cell, -1, axis=0), polygon,
+                                    inside=False, tolerance=tolerance, classifier=_classify).all():
         return True
     selected=polygon[np.all(polygon>=cell.min(0),axis=1)
                      &np.all(polygon<=cell.max(0),axis=1)]
@@ -30,6 +30,13 @@ def _positive_overlap(cell, polygon, *, tolerance=1e-7):
 
 def advance_past_overlap(planner,approaches,outward,ports,sources,partitions,members,*,
                          maximum_cells=20000,maximum_pairs=2000000,max_candidates=4096):
+    from .updates import drain_steps
+    return drain_steps(advance_past_overlap_steps(planner, approaches, outward, ports, sources, partitions,
+        members, maximum_cells=maximum_cells, maximum_pairs=maximum_pairs, max_candidates=max_candidates))
+
+
+def advance_past_overlap_steps(planner,approaches,outward,ports,sources,partitions,members,*,
+                               maximum_cells=20000,maximum_pairs=2000000,max_candidates=4096):
     """Advance only actual original mouths with a positive remote overlap.
 
     Source cells use the same complete certified station partitions as the
@@ -67,20 +74,36 @@ def advance_past_overlap(planner,approaches,outward,ports,sources,partitions,mem
         selected=[r for r in regions if r[0]!=port.region.owner]
         bottoms=np.array([r[2] for r in selected]);tops=np.array([r[3] for r in selected])
         last=None;owners=set();overlaps=0
-        for i in range(len(values)-1):
-            cell=np.array((high[i],high[i+1],low[i+1],low[i]))
-            edge=np.roll(cell,-1,axis=0)-cell
-            turns=cross(edge,np.roll(edge,-1,axis=0))
-            if not (np.all(turns>1e-12) or np.all(turns<-1e-12)):
+        block = min(128, max(1, 32768 // max(1, len(selected))))
+        for start in range(0, len(values)-1, block):
+            yield
+            stop = min(start+block, len(values)-1)
+            batch = np.stack((high[start:stop], high[start+1:stop+1],
+                              low[start+1:stop+1], low[start:stop]), axis=1)
+            edge = np.roll(batch, -1, axis=1) - batch
+            turns = cross(edge, np.roll(edge, -1, axis=1))
+            good = (turns > 1e-12).all(axis=1) | (turns < -1e-12).all(axis=1)
+            # Process the valid prefix first to preserve error precedence.
+            count = len(batch) if good.all() else int(good.argmin())
+            if selected and count:
+                lo, hi = batch[:count].min(1), batch[:count].max(1)
+                for col in range(0, len(selected), 32768):
+                    bottom, top = bottoms[col:col+32768], tops[col:col+32768]
+                    rows, cols = np.nonzero((hi[:, None, 0] >= bottom[:, 0]) &
+                                            (hi[:, None, 1] >= bottom[:, 1]) &
+                                            (lo[:, None, 0] <= top[:, 0]) &
+                                            (lo[:, None, 1] <= top[:, 1]))
+                    for row, other in zip(rows, cols + col):
+                        yield
+                        pairs += 1
+                        if pairs > maximum_pairs:
+                            raise ValueError('Source-mouth clearance exceeds its finite pair budget')
+                        if _positive_overlap(batch[row], selected[other][1], tolerance=overlap_band):
+                            last = float(values[start+row+1])
+                            owners.add(selected[other][0])
+                            overlaps += 1
+            if count < len(batch):
                 raise ValueError('Source-mouth clearance needs unfolded finite source cells')
-            near=(np.flatnonzero(np.all(cell.max(0)>=bottoms,axis=1)
-                                &np.all(cell.min(0)<=tops,axis=1)) if selected else ())
-            for other in near:
-                pairs+=1
-                if pairs>maximum_pairs:
-                    raise ValueError('Source-mouth clearance exceeds its finite pair budget')
-                if _positive_overlap(cell,selected[other][1],tolerance=overlap_band):
-                    last=float(values[i+1]);owners.add(selected[other][0]);overlaps+=1
         if last is not None:
             from .intersections import IntersectionProvider
             if not IntersectionProvider.mouth_fits(a,last):

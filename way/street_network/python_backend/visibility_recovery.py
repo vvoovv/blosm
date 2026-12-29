@@ -80,7 +80,7 @@ def recover_splitter_steps(parent,group,context,failure):
         return (yield from parent._filled_source_steps(group,context,group,str(failure)))
     except ValueError as rejection:
         previous.append(dict(policy='EXISTING_FILLED_SOURCE_NORMALS',reason=str(rejection)))
-    from .source_exterior_sampling import eligible as sampling_eligible,recover_sampling
+    from .source_exterior_sampling import eligible as sampling_eligible,recover_sampling_steps
     if sampling_eligible(group,context):
-        return recover_sampling(parent,group,context,failure)
+        return (yield from recover_sampling_steps(parent,group,context,failure))
     return build(parent,group,context,previous)

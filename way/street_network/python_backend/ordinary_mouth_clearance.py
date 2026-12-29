@@ -17,13 +17,15 @@ from .regions import RegionUnion
 from .routes import Route, RouteTopology
 from .source_strip_containment import SourceStripContainmentError
 
-ORDINARY_MOUTH_POLICY = '15-finite-width-contacts-after-mouth-clearance'
+ORDINARY_MOUTH_POLICY = '17-finite-strict-bank-arc-pair'
 
 
 class PreparedOwnerClearanceRequired(ValueError):
     """A real completed source owner needs an explicitly supported composer."""
-    def __init__(self, sites, group, family):
+    def __init__(self, sites, group, family, prepared_groups=()):
         self.sites, self.owner_members, self.family = tuple(sites), tuple(group.members), family
+        self.group = group
+        self.prepared_groups = tuple(prepared_groups)
         super().__init__('Ordinary complete-mouth closure requires prepared original owner '
             +group.members[0].text()+' ('+family+'): '+', '.join(key.text() for key in group.members))
 
@@ -144,6 +146,10 @@ def _eligible(context, layout):
 
 
 def _group(site, layout):
+    return drain_steps(_group_steps(site, layout))
+
+
+def _group_steps(site, layout):
     count = sum(2*layout.radial + (len(boundary.initial_parameters)-1
                 if getattr(boundary, 'initial_parameters', None) is not None else layout.rows)
                 for boundary in layout.boundaries)
@@ -152,19 +158,24 @@ def _group(site, layout):
     footprint = sample_footprint(site, layout)
     if len(footprint.region.xy) > 20000:
         raise ValueError('Ordinary mouth clearance exceeds its source boundary budget')
-    loops = RegionUnion(max_segments=20000).build((footprint.region,))
+    loops = yield from RegionUnion(max_segments=20000).build_steps((footprint.region,))
     return CompoundGroup((site,), (), (footprint,), loops, physical_layout=layout)
 
 
 def _canonical_candidate(context,site,layout):
+    return drain_steps(_canonical_candidate_steps(context,site,layout))
+
+
+def _canonical_candidate_steps(context,site,layout):
     """Retain certified parameters on the same curves after a raw chord fails."""
     from copy import copy
     from .sampling import CertifiedCurbSampler,AnalyticalBoundarySampler
-    from .cycle_dimensional_retry import certify_layout
+    from .cycle_dimensional_retry import certify_layout_steps
     settings=context.network.settings
     sampler=CertifiedCurbSampler(settings.curve_tolerance,settings.spacing,20000)
     boundaries=[];count=2*layout.radial*len(layout.approaches)
     for boundary in layout.boundaries:
+        yield
         parameters=sampler.sample(boundary,0.,1.)
         count+=len(parameters)-1
         if count>20000:
@@ -174,13 +185,14 @@ def _canonical_candidate(context,site,layout):
         prepared.initial_parameters=parameters
         boundaries.append(prepared)
     prepared=replace(layout,boundaries=tuple(boundaries))
-    group=_group(site,prepared)
-    certify_layout(context,group,())
+    group=yield from _group_steps(site,prepared)
+    yield from certify_layout_steps(context,group,())
     # Chart preparation samples these same analytical curves again. Its exact
     # output must retain complete ownership too, before this layout is accepted.
-    sampled=AnalyticalBoundarySampler(tolerance=settings.curve_tolerance,
-        spacing=settings.spacing,max_samples=20000).build(group)
-    proof=certify_layout(context,sampled,())
+    yield
+    sampled=yield from AnalyticalBoundarySampler(tolerance=settings.curve_tolerance,
+        spacing=settings.spacing,max_samples=20000).build_steps(group)
+    proof=yield from certify_layout_steps(context,sampled,())
     return prepared,proof
 
 
@@ -219,16 +231,17 @@ def correct_steps(planner, site, layout, *, maximum_passes=16, maximum_candidate
     context = planner.context
     if not _eligible(context, layout):
         return layout
-    from .cycle_dimensional_retry import certify_layout
+    from .cycle_dimensional_retry import certify_layout_steps
     try:
-        certify_layout(context, _group(site, layout), ())
+        group = yield from _group_steps(site, layout)
+        yield from certify_layout_steps(context, group, ())
         return layout
     except SourceStripContainmentError as failure:
         original_failure = failure
     # Uniform layout rows can put a chord across an analytical contact. Keep
     # the existing certified sampling phase before considering a moved mouth.
     try:
-        prepared,proof=_canonical_candidate(context,site,layout)
+        prepared,proof=yield from _canonical_candidate_steps(context,site,layout)
     except SourceStripContainmentError as failure:
         original_failure=failure
     else:
@@ -265,8 +278,9 @@ def correct_steps(planner, site, layout, *, maximum_passes=16, maximum_candidate
                     inside=False, tolerance=1e-7) for j, port in enumerate(ports) if i != j):
                 missing.append(i)
         if not missing:
-            from .ordinary_source_width_fit import fit
-            fitted=fit(context,site,current,original_failure,_canonical_candidate)
+            from .ordinary_source_width_fit import fit_steps
+            fitted=yield from fit_steps(context,site,current,original_failure,_canonical_candidate,
+                certify_steps=_canonical_candidate_steps)
             if fitted is not None:
                 prepared,proof,record=fitted
                 return _record(prepared,site,proof,records,tested,True,record)
@@ -277,7 +291,7 @@ def correct_steps(planner, site, layout, *, maximum_passes=16, maximum_candidate
                 for index, corner in enumerate(current.corners):
                     if corner.continuation and corner.radius_mode == 'STYLE':
                         fitted = yield from fit_steps(context, site, current, original_failure.section_id,
-                            _canonical_candidate, corner_index=index)
+                            _canonical_candidate, corner_index=index, certify_steps=_canonical_candidate_steps)
                         if fitted is not None:
                             prepared, proof, transition = fitted
                             return record_width_transition(prepared, site, proof, records, tested, transition)
@@ -307,13 +321,13 @@ def correct_steps(planner, site, layout, *, maximum_passes=16, maximum_candidate
                   for token, value in a.path.trims(station).items()}
         current = replace(current, boundaries=boundaries, outward_stations=tuple(outward),
                           mouths=mouths, rows=rows)
-        group = _group(site, current)
+        group = yield from _group_steps(site, current)
         canonical=False
         try:
-            proof = certify_layout(context, group, ())
+            proof = yield from certify_layout_steps(context, group, ())
         except SourceStripContainmentError as failure:
             try:
-                current,proof=_canonical_candidate(context,site,current)
+                current,proof=yield from _canonical_candidate_steps(context,site,current)
                 canonical=True
             except SourceStripContainmentError as failure:
                 original_failure=failure
@@ -407,9 +421,11 @@ def finalize_steps(context, junctions, layouts, groups):
         by_site = {site: group for group in groups for site in group.members}
         touched = {by_site[neighbor].members: by_site[neighbor] for site in pending
                    for neighbor in effective[site].neighbors if neighbor in by_site}
-        for group in touched.values():
+        for members, group in sorted(touched.items()):
             if _family(group) != 'finite_scope_spur':
-                raise PreparedOwnerClearanceRequired(sorted(pending), group, _family(group))
+                requesters = sorted(site for site in pending
+                    if any(neighbor in members for neighbor in effective[site].neighbors))
+                raise PreparedOwnerClearanceRequired(requesters, group, _family(group), groups)
         if touched:
             from .finite_scope_compounds import compose
             groups = compose(context, junctions, effective, groups)
@@ -427,7 +443,7 @@ def finalize_steps(context, junctions, layouts, groups):
                     for member in members:
                         if member in protected:
                             group = protected[member]
-                            raise PreparedOwnerClearanceRequired(members, group, _family(group))
+                            raise PreparedOwnerClearanceRequired(members, group, _family(group), groups)
                     return (yield from super().exterior_steps(members, **kwargs))
             groups = yield from OriginalClosure(context, junctions, inventory).build_steps(groups)
     groups = (*groups, *singleton_groups(corrected, groups))
@@ -465,4 +481,8 @@ def signature(group):
     physical = getattr(group.physical_layout, 'ordinary_complete_mouth_clearance', None)
     if physical:
         records.append(('physical ordinary mouths', physical))
+    for name in ('ordinary_source_pool_closures', 'original_circle_entry_repairs'):
+        value = getattr(group.physical_layout, name, ())
+        if value:
+            records.append((name, value))
     return (ORDINARY_MOUTH_POLICY, tuple(records)) if records else None

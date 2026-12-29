@@ -95,6 +95,42 @@ class ProvenanceRimSamplingTests(unittest.TestCase):
         self.assertLessEqual(result.metadata['stored_quality']['maximum_edge_ratio'], 8.)
         self.assertGreaterEqual(result.metadata['stored_quality']['minimum_corner_sine'], .03)
 
+    def test_trial_needs_repeated_jumps_on_both_certified_rims(self):
+        from tested_python_streets.direct_quad_layout import early_policy
+        from tested_python_streets.one_sided_charts import existing_separator_steps
+        angles = np.arange(10) * (2*np.pi / 10)
+        values = np.column_stack((angles, angles + .012)).ravel()
+        xy = np.column_stack((np.cos(values), np.sin(values)))
+        layout = SimpleNamespace(one_sided_source_preparation=True, one_sided_separator_pairs=((1, 2),))
+        outer = SimpleNamespace(xy=xy, hole=False)
+        hole = SimpleNamespace(xy=.5*xy[::-1], hole=True)
+        group = SimpleNamespace(physical_layout=layout, loops=(outer, hole))
+        self.assertIs(early_policy(group, .7), existing_separator_steps)
+        hole.xy = np.roll(hole.xy, 9, axis=0) + (3., -2.)
+        self.assertIs(early_policy(group, .7), existing_separator_steps)
+        layout.provenance_rim_sampling = {'spent': True}
+        self.assertIsNone(early_policy(group, .7))
+        layout.provenance_rim_sampling = None
+        hole.xy = hole.xy[::2]
+        self.assertIsNone(early_policy(group, .7))
+        group.loops = (outer,)
+        self.assertIsNone(early_policy(group, .7))
+
+    def test_derived_trial_declines_regular_samples_and_keeps_source_proof(self):
+        from tested_python_streets.one_sided_charts import existing_separator_steps
+        from tested_python_streets.updates import drain_steps
+        context, site, layout, visits, opposite = fixture(middle_dip=2.2, near_bend=0.)
+        original = OneSidedPairedSpecification.build(context, site, layout, visits, opposite, 0).group
+        builder = OneSidedQuadChart(context.patterns)
+        with self.assertRaisesRegex(ValueError, 'Strict normalization'):
+            drain_steps(existing_separator_steps(builder, original, context, [], repair_budget=None))
+        # Neither the physical proof nor the ordinary strict-first route
+        # can be bypassed by attaching a selector flag to invalid input.
+        damaged = replace(original, loops=tuple(loop for loop in original.loops if loop.hole))
+        with self.assertRaisesRegex(ValueError, 'certified physical exterior'):
+            drain_steps(existing_separator_steps(builder, damaged, context, [], repair_budget=None))
+        self.assertFalse(getattr(original.physical_layout, 'provenance_rim_sampling', None))
+
     def test_cancel_during_chart_build_closes_the_active_candidate(self):
         context, site, layout, visits, opposite = fixture()
         group = OneSidedPairedSpecification.build(context, site, layout, visits, opposite, 0).group

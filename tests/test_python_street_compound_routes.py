@@ -41,6 +41,26 @@ class PythonCompoundRouteTests(unittest.TestCase):
                     with self.subTest(mode=mode, width=width, rise=rise):
                         self.qualify(compound_seam_fixture(model, mode=mode, width=width, rise=rise))
 
+    def test_consumed_rise_is_invisible_even_with_only_three_centimetres_overlap(self):
+        for length, split in ((6., 3.), (10., 2.), (10.47, 2.)):
+            for reverse in (set(), {1, 6}):
+                with self.subTest(length=length, reverse=reverse):
+                    n = compound_seam_fixture(model, width=6., rise=.08, length=length, split=split)
+                    n = reverse_sections(n, reverse)
+                    backend = PythonMeshBackend(n.settings)
+                    first = backend.prepare(n)
+                    key = model.Key('junction_mesh', 1)
+                    reference = first.products[key].mesh
+                    backend.commit(first)
+                    edited = replace(n, sections=tuple(replace(s, rise=.5) if s.id == 6 else s
+                                                       for s in n.sections))
+                    for update in (backend.prepare(edited), PythonMeshBackend(n.settings).prepare(edited)):
+                        part = update.products[key]
+                        self.assertEqual(part.metadata['maximum_retained_crossfall'], 0.)
+                        self.assertEqual(part.metadata['measured_slope_limit'], .1)
+                        np.testing.assert_array_equal(reference.xyz, part.mesh.xyz)
+                        np.testing.assert_array_equal(reference.quads, part.mesh.quads)
+
     def test_single_owner_prefix_is_not_a_false_exterior_port(self):
         for mode in (0, 3):
             for width in (6., 6.4):

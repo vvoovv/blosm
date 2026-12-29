@@ -8,6 +8,18 @@ from .profiles import plateau_extension
 from .regions import signed_area, Region, RegionUnion
 from .mesh import Assembler
 from .model import Key
+from .updates import drain_steps
+
+
+def _chart_steps(builder, boundary):
+    """Use the resumable entry of the same algorithm selected by normal build dispatch."""
+    yield None
+    for cls in type(builder).__mro__:
+        if 'build' in vars(cls):
+            if 'build_steps' in vars(cls):
+                return (yield from builder.build_steps(boundary))
+            break
+    return builder.build(boundary)
 
 
 class SeparatorStripCuts:
@@ -22,6 +34,9 @@ class SeparatorStripCuts:
         self.initial_visibility = initial_visibility
 
     def cuts(self, group, context):
+        yield from drain_steps(self.cut_steps(group, context))
+
+    def cut_steps(self, group, context):
         from .decomposition import VisibilitySplitter
         from .partition import BoundaryRef, JunctionCut
         boundary = group.loops[0].xy
@@ -48,11 +63,12 @@ class SeparatorStripCuts:
             raise ValueError('Separator computational cut has no unique containing block')
 
         def visible_split(indices):
-            for first, last in splitter.split(boundary[list(indices)]):
+            diagonals = yield from splitter.split_steps(boundary[list(indices)])
+            for first, last in diagonals:
                 apply(indices[first], indices[last])
 
         if self.initial_visibility:
-            visible_split(pieces[0])
+            yield from visible_split(pieces[0])
         for indices in tuple(pieces):
             polygon = boundary[list(indices)]
             centered = polygon - polygon.mean(axis=0)
@@ -92,10 +108,10 @@ class SeparatorStripCuts:
                     apply(indices[a], indices[b])
                     used.update((a, b))
         for indices in tuple(pieces):
-            visible_split(indices)
-        for first, last in cuts:
-            yield JunctionCut(None, group.members[0], group.members[0],
-                              BoundaryRef(0, first, 0.), BoundaryRef(0, last, 0.))
+            yield from visible_split(indices)
+        return tuple(JunctionCut(None, group.members[0], group.members[0],
+                                 BoundaryRef(0, first, 0.), BoundaryRef(0, last, 0.))
+                     for first, last in cuts)
 
 
 class PartitionedSeparatorChart:
@@ -116,13 +132,23 @@ class PartitionedSeparatorChart:
                     quality_iterations=100)))
 
     def build(self, boundary):
+        return drain_steps(PartitionedSeparatorChart.build_steps(self, boundary))
+
+    def build_steps(self, boundary):
         from .compounds import CompoundGroup, SampledFootprint, RimSegment
         from .partition import CompoundPartitioner
         owner = Key('separator_chart', 0)
         footprint = SampledFootprint(Region(owner, boundary),
             tuple(RimSegment('fixed', i, 0., 1.) for i in range(len(boundary))))
-        group = CompoundGroup((owner,), (), (footprint,), RegionUnion().build((footprint.region,)))
-        partition = CompoundPartitioner(policy=self.cut_policy()).build(group, None)
+        loops = yield from RegionUnion().build_steps((footprint.region,))
+        group = CompoundGroup((owner,), (), (footprint,), loops)
+        policy = self.cut_policy()
+        partitioner = CompoundPartitioner(policy=policy)
+        prepared_cuts = None
+        if isinstance(policy, SeparatorStripCuts) and type(policy).cuts is SeparatorStripCuts.cuts:
+            prepared_cuts = yield from policy.cut_steps(group, None)
+        yield None
+        partition = partitioner.build(group, None, prepared_cuts=prepared_cuts)
         samples = partition.sample(self.spacing)
         original = {tuple(samples.xy[i]): i for i in samples.boundary_loops[0]}
         restoration = None
@@ -133,13 +159,14 @@ class PartitionedSeparatorChart:
                      [('partition', int(original[tuple(p)])) for p in boundary])
         reports, failures, total = [], [], 0
         for bi, rim in enumerate(samples.rims):
+            yield None
             remaining = self.max_cells - total
             if remaining < 4:
                 raise ValueError('Separator decomposition exceeds its cell budget')
             child, unfinished = None, []
             for name, builder in self.block_builders(remaining):
                 try:
-                    child = builder.build(samples.xy[list(rim)])
+                    child = yield from _chart_steps(builder, samples.xy[list(rim)])
                     break
                 except ValueError as error:
                     failures.append(f'block {bi} {name}: {error}')
@@ -152,7 +179,7 @@ class PartitionedSeparatorChart:
             # descent can worsen the maximum edge ratio again.
             if child is None:
                 for previous in unfinished:
-                    candidate, tail = FixedRimQuality(iterations=25, target_ratio=8.).improve(previous.mesh)
+                    candidate, tail = yield from FixedRimQuality(iterations=25, target_ratio=8.).improve_steps(previous.mesh)
                     report = quad_quality(candidate)
                     if report['maximum_edge_ratio'] <= 8. and report['minimum_corner_sine'] >= .03:
                         if not np.array_equal(candidate.xyz[:len(rim)], previous.mesh.xyz[:len(rim)]):
@@ -228,6 +255,10 @@ class SeparatorSurface:
     metadata: dict
 
 
+class SeparatorChartUnavailable(ValueError):
+    """All chart families rejected the prescribed region."""
+
+
 class FixedRimSeparator:
     """Reuse accepted planar charts; choose only interior topology/coordinates.
 
@@ -242,6 +273,9 @@ class FixedRimSeparator:
         self.paired_rim = paired_rim
 
     def build(self, boundary, *, datum, height, exaggeration):
+        return drain_steps(self.build_steps(boundary, datum=datum, height=height, exaggeration=exaggeration))
+
+    def build_steps(self, boundary, *, datum, height, exaggeration):
         boundary = np.asarray(boundary, dtype=float)
         if (boundary.ndim != 2 or boundary.shape[1] != 3 or len(boundary) < 4 or len(boundary) % 2
                 or not np.all(np.isfinite(boundary)) or not all(map(math.isfinite, (datum, height, exaggeration)))
@@ -252,7 +286,8 @@ class FixedRimSeparator:
         failures = []
         from .separator_angular import AngularSeparatorChart
         from .fixed_rim_bands import BandedSeparatorChart
-        from .separator_grading import LocalSeparatorBands, PointedSeparatorChart
+        from .separator_grading import (LocalSeparatorBands, MultipleLocalSeparatorBands,
+                                        PointedSeparatorChart, RefinedSeparatorLayers)
         early = ()
         if self.paired_rim:
             from .chart_strategies import FlatPairedRimStrategy
@@ -273,10 +308,14 @@ class FixedRimSeparator:
                     ('local-bands', LocalSeparatorBands(self.patterns, spacing=self.spacing,
                          interior_spacing=2. * self.spacing, max_cells=self.max_cells)),
                     ('pointed-bands', PointedSeparatorChart(self.patterns, spacing=self.spacing,
-                         interior_spacing=2. * self.spacing, max_cells=self.max_cells)))
+                         interior_spacing=2. * self.spacing, max_cells=self.max_cells)),
+                    ('multiple-local-bands', MultipleLocalSeparatorBands(self.patterns, spacing=self.spacing,
+                         interior_spacing=2. * self.spacing, max_cells=self.max_cells)),
+                    ('refined-layers', RefinedSeparatorLayers(self.patterns, spacing=.75 * self.spacing,
+                         max_cells=self.max_cells)))
         for name, builder in (*early, *builders):
             try:
-                chart = builder.build(boundary[:, :2])
+                chart = yield from _chart_steps(builder, boundary[:, :2])
             except ValueError as error:
                 failures.append(f'{name}: {error}')
                 continue
@@ -294,6 +333,7 @@ class FixedRimSeparator:
                 quality=mesh.validate(), physical_slopes=mesh.slope_statistics(exaggeration) if exaggeration else
                     dict(maximum=0., percentile_99=0., samples_per_quad=9),
                 boundary_vertices=n, failed_charts=failures, selected_chart=name,
-                interior_spacing=2. * self.spacing if name in ('partitioned', 'paired-rim') else self.spacing,
+                interior_spacing=chart.metadata.get('interior_spacing',
+                    2. * self.spacing if name in ('partitioned', 'paired-rim') else self.spacing),
                 construction='fixed-rim direct quad separator chart'))
-        raise ValueError('No accepted fixed-rim separator chart: ' + '; '.join(failures))
+        raise SeparatorChartUnavailable('No accepted fixed-rim separator chart: ' + '; '.join(failures))

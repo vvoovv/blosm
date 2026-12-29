@@ -7,6 +7,7 @@ from .updates import drain_steps
 from .model import Key
 from .regions import _classify
 from .prepared_source_classifier import SourceProofClassifier
+from .strip_windows import prove_steps as window_proof_steps
 
 SOURCE_RANGE_POLICY='3-certified-owned-prefix-curvature'
 
@@ -33,7 +34,8 @@ def certify_intervals(context,group,section_intervals,*,maximum_error=.002,maxim
         maximum_error=maximum_error, maximum_cells=maximum_cells))
 
 
-def certify_intervals_steps(context,group,section_intervals,*,maximum_error=.002,maximum_cells=8192):
+def certify_intervals_steps(context,group,section_intervals,*,maximum_error=.002,maximum_cells=8192,
+                            proof_cache=None):
     """Certify exact owned ranges without filling an unowned gap between them.
 
     Each call retains the original Path and the existing continuous proof.
@@ -66,14 +68,14 @@ def certify_intervals_steps(context,group,section_intervals,*,maximum_error=.002
     if all(len(ranges)==1 for ranges in normalized.values()):
         intervals={sid:ranges[0] for sid,ranges in normalized.items()}
         return (yield from certify_steps(context,group,intervals,maximum_error=maximum_error,
-                       maximum_cells=maximum_cells,intervals=intervals))
+                       maximum_cells=maximum_cells,intervals=intervals,proof_cache=proof_cache))
     reports=[];used=0;result=None
     for index in range(max(len(ranges) for ranges in normalized.values())):
         intervals={sid:ranges[index] for sid,ranges in normalized.items() if index<len(ranges)}
         if used>=maximum_cells:
             raise ValueError('Complete source-strip proof exceeds its finite cell budget')
         proof=yield from certify_steps(context,group,intervals,maximum_error=maximum_error,
-                      maximum_cells=maximum_cells-used,intervals=intervals)
+                      maximum_cells=maximum_cells-used,intervals=intervals,proof_cache=proof_cache)
         reports.extend(proof['sections']);used+=proof['total_cells'];result=proof
     return dict(result,sections=reports,total_cells=used,
         interval_policy='exact_disjoint_original_source_ranges')
@@ -93,12 +95,116 @@ def _distance(points,segments):
     return np.asarray(result)
 
 
+class StripProofCache:
+    """Successful geometric tests for one surface build, never stored on a product.
+
+    Path sampling, error accounting and cell limits always run. Only skip the
+    polygon tests if the actual operands, in order, are byte-for-byte identical.
+    """
+    maximum_bytes = 1024 * 1024
+    maximum_strips = 512
+
+    def __init__(self):
+        self._boundary = None
+        self._strips = set()
+        self._used = 0
+
+    def bind(self, exterior, holes):
+        loops = (exterior, *holes)
+        if (len(loops) > 32 or sum(a.nbytes for a in loops) > self.maximum_bytes
+                or any(a.dtype != np.float64 or a.ndim != 2 or a.shape[1] != 2 for a in loops)):
+            return None
+        boundary = tuple(a.tobytes() for a in loops)
+        if boundary != self._boundary:
+            self._boundary = boundary
+            self._strips.clear()
+            self._used = sum(map(len, boundary))
+        return self
+
+    def check_steps(self, cells, high, low, exterior, holes, maximum_error, tolerance, classifier, sid):
+        key = None
+        if (cells.dtype == np.float64 and cells.nbytes <= self.maximum_bytes
+                and high.dtype == low.dtype == np.float64):
+            key = (sid, maximum_error, tolerance, cells.tobytes())
+            if key in self._strips:
+                yield
+                return
+        yield from _prove_cells_steps(cells, high, low, exterior, holes,
+                                      maximum_error, tolerance, classifier, sid)
+        if (key is not None and len(self._strips) < self.maximum_strips
+                and self._used + cells.nbytes <= self.maximum_bytes):
+            self._strips.add(key)
+            self._used += cells.nbytes
+
+
+def _prove_cells_steps(cells, high, low, exterior, holes, maximum_error, tolerance, classifier, sid):
+    outside = []
+    if (yield from window_proof_steps(cells, high, low, exterior, holes, maximum_error, tolerance,
+                                      _distance, outside=outside)):
+        return
+    if outside:
+        # With no holes every edge failure has the same diagnostic and
+        # precedes depth checks. Confirm against all edges before rejecting.
+        inside, near = _classify(np.asarray(outside), exterior, tolerance)
+        if not inside[0] and near[0] < 0:
+            raise SourceStripContainmentError(
+                f'Compound exterior clips the complete source strip of Section {sid}', section_id=sid)
+    yield from _ordered_cells_steps(cells, high, low, exterior, holes, maximum_error, tolerance, classifier, sid)
+
+
+def _ordered_cells_steps(cells, high, low, exterior, holes, maximum_error, tolerance, classifier, sid):
+    for index in range(0, len(cells), 16):
+        yield
+        batch = cells[index:index+16]
+        first = batch.reshape(-1, 2)
+        last = np.roll(batch, -1, axis=1).reshape(-1, 2)
+        # Preserve edge order when different parts fail on the same batch.
+        failed_at, reason = len(first), None
+        for loop, inside in ((exterior, True), *((hole, False) for hole in holes)):
+            passed = segments_on_polygon_side(first[:failed_at], last[:failed_at], loop,
+                inside=inside, tolerance=tolerance, classifier=classifier)
+            rejected = np.flatnonzero(~passed)
+            if len(rejected):
+                failed_at = int(rejected[0])
+                reason = 'exterior clips' if inside else 'hole intersects'
+                if not failed_at:
+                    break
+        if reason is not None:
+            raise SourceStripContainmentError(f'Compound {reason} the complete source strip of Section {sid}',section_id=sid)
+    if len(exterior):
+        # Only the two longitudinal source curbs bound the swept strip's
+        # interior. Artificial sampling cross-sections must not hide a
+        # small hole lying well inside the original carriageway.
+        sides=np.concatenate((np.stack((high[:-1],high[1:]),axis=1),
+                              np.stack((low[:-1],low[1:]),axis=1)))
+        caps=np.array(((high[0],low[0]),(high[-1],low[-1])))
+        for boundary,is_hole in ((exterior,False),*((hole,True) for hole in holes)):
+            occupied=np.zeros(len(boundary),bool)
+            for index,cell in enumerate(cells):
+                if index % 128 == 0:
+                    yield
+                selected=np.flatnonzero(np.all(boundary>=cell.min(axis=0)-1e-9,axis=1)
+                    &np.all(boundary<=cell.max(axis=0)+1e-9,axis=1))
+                if not len(selected):continue
+                inside,hit=_classify(boundary[selected],cell,1e-9)
+                occupied[selected]|=inside | (hit>=0)
+            interior=boundary[occupied]
+            if not len(interior):
+                continue
+            deep=_distance(interior,sides)>maximum_error
+            terminal=_distance(interior,caps)<=maximum_error
+            if np.any(deep & ~terminal):
+                kind='hole is contained' if is_hole else 'exterior enters'
+                raise SourceStripContainmentError(f'Compound {kind} inside the complete source strip of Section {sid}',section_id=sid)
+
+
 def certify(context,group,section_ids,*,maximum_error=.002,maximum_cells=8192,intervals=None):
     return drain_steps(certify_steps(context, group, section_ids, maximum_error=maximum_error,
         maximum_cells=maximum_cells, intervals=intervals))
 
 
-def certify_steps(context,group,section_ids,*,maximum_error=.002,maximum_cells=8192,intervals=None):
+def certify_steps(context,group,section_ids,*,maximum_error=.002,maximum_cells=8192,intervals=None,
+                  proof_cache=None):
     """Contain every original cross-section, including its entire half-profile.
 
     Certified source-curb chords form finite convex cells. Every cell edge is
@@ -115,6 +221,8 @@ def certify_steps(context,group,section_ids,*,maximum_error=.002,maximum_cells=8
     exterior=outer[0].xy
     # This immutable polygon inventory belongs only to this proof invocation.
     classifier=SourceProofClassifier()
+    cache = proof_cache.bind(exterior, holes) if proof_cache is not None else None
+    prove = cache.check_steps if cache is not None else _prove_cells_steps
     epsilon=min(.00025,.125*maximum_error,.05*context.network.settings.curve_tolerance)
     rows=0;reports=[]
     identities=sorted(set(section_ids));intervals={} if intervals is None else dict(intervals)
@@ -154,49 +262,7 @@ def certify_steps(context,group,section_ids,*,maximum_error=.002,maximum_cells=8
         if np.min(cross(edge,np.roll(edge,-1,axis=1)))<=1e-12:
             raise ValueError('Complete source-strip proof needs unfolded finite source cells')
         tolerance=maximum_error-chord_error
-        for index in range(0, len(cells), 16):
-            yield
-            batch = cells[index:index+16]
-            first = batch.reshape(-1, 2)
-            last = np.roll(batch, -1, axis=1).reshape(-1, 2)
-            # Preserve edge order when different parts fail on the same batch.
-            failed_at, reason = len(first), None
-            for loop, inside in ((exterior, True), *((hole, False) for hole in holes)):
-                passed = segments_on_polygon_side(first[:failed_at], last[:failed_at], loop,
-                    inside=inside, tolerance=tolerance, classifier=classifier)
-                rejected = np.flatnonzero(~passed)
-                if len(rejected):
-                    failed_at = int(rejected[0])
-                    reason = 'exterior clips' if inside else 'hole intersects'
-                    if not failed_at:
-                        break
-            if reason is not None:
-                raise SourceStripContainmentError(f'Compound {reason} the complete source strip of Section {sid}',section_id=sid)
-        if len(exterior):
-            # Only the two longitudinal source curbs bound the swept strip's
-            # interior. Artificial sampling cross-sections must not hide a
-            # small hole lying well inside the original carriageway.
-            sides=np.concatenate((np.stack((high[:-1],high[1:]),axis=1),
-                                  np.stack((low[:-1],low[1:]),axis=1)))
-            caps=np.array(((high[0],low[0]),(high[-1],low[-1])))
-            for boundary,is_hole in ((exterior,False),*((hole,True) for hole in holes)):
-                occupied=np.zeros(len(boundary),bool)
-                for index,cell in enumerate(cells):
-                    if index % 128 == 0:
-                        yield
-                    selected=np.flatnonzero(np.all(boundary>=cell.min(axis=0)-1e-9,axis=1)
-                        &np.all(boundary<=cell.max(axis=0)+1e-9,axis=1))
-                    if not len(selected):continue
-                    inside,hit=_classify(boundary[selected],cell,1e-9)
-                    occupied[selected]|=inside | (hit>=0)
-                interior=boundary[occupied]
-                if not len(interior):
-                    continue
-                deep=_distance(interior,sides)>maximum_error
-                terminal=_distance(interior,caps)<=maximum_error
-                if np.any(deep & ~terminal):
-                    kind='hole is contained' if is_hole else 'exterior enters'
-                    raise SourceStripContainmentError(f'Compound {kind} inside the complete source strip of Section {sid}',section_id=sid)
+        yield from prove(cells, high, low, exterior, holes, maximum_error, tolerance, classifier, sid)
         reports.append(dict(section=sid,interval=list(intervals.get(sid,(0.,path.length))),cells=count,source_chord_error=chord_error,
             boundary_band=tolerance,maximum_combined_error=maximum_error,
             proof='continuous_convex_source_cells_with_explicit_hole_exclusion'))

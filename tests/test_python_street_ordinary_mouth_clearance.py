@@ -179,7 +179,7 @@ class OrdinaryMouthClearanceTests(unittest.TestCase):
         with mock.patch('tested_python_streets.compound_cycles._canonical_samples',
                         side_effect=AssertionError('No grid needed for qualified input')):
             self.assertIs(correct(planner,site.key,result),result)
-        with mock.patch('tested_python_streets.cycle_dimensional_retry.certify_layout',side_effect=ValueError('allocation witness')):
+        with mock.patch('tested_python_streets.cycle_dimensional_retry.certify_layout_steps',side_effect=ValueError('allocation witness')):
             with self.assertRaisesRegex(ValueError,'allocation witness'):correct(planner,site.key,raw)
         with mock.patch('tested_python_streets.ordinary_mouth_clearance.segment_on_polygon_side',return_value=True):
             with self.assertRaises(SourceStripContainmentError):correct(planner,site.key,raw)

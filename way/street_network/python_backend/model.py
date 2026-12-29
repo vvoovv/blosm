@@ -46,10 +46,13 @@ class Section:
     # A known original incidence whose other feature is outside this backend's
     # scope. It is an open handoff cross-section, never a genuine dead end.
     scope_ends: tuple = ()
+    width_inferred: bool = False
 
     def __post_init__(self):
         Key('section', self.id)
         Key('street', self.street_id)
+        if type(self.width_inferred) is not bool:
+            raise ValueError('Section width provenance must be a boolean')
         points = tuple(tuple(float(v) for v in p) for p in self.points)
         if len(points) < 2 or any(len(p) != 3 or not all(map(math.isfinite, p)) for p in points):
             raise ValueError('A Section needs at least two finite XYZ controls')
@@ -87,12 +90,35 @@ class End:
 
 
 @dataclass(frozen=True)
+class CrossingOrigin:
+    """Source evidence shared by several physical intersections.
+
+    Only the first member stores the record. No decision about pavement,
+    through widths or visible medians survives an edit to the source geometry.
+    """
+    logical_id: int
+    sites: tuple
+    ports: tuple
+    internal: tuple
+    directions: tuple
+
+    @classmethod
+    def read(cls, record):
+        if not record:
+            return None
+        ports = tuple((bid, tuple(End(**end) for end in ends)) for bid, ends in record['ports'])
+        return cls(record['logical_id'], tuple(record['sites']), ports, tuple(record['internal']),
+                   tuple(tuple(pair) for pair in record['directions']))
+
+
+@dataclass(frozen=True)
 class Intersection:
     id: int
     ends: tuple
     radius: float = 2.
     radii: tuple = ()
     radius_modes: tuple = ()
+    crossing_origin: CrossingOrigin | None = None
 
     def __post_init__(self):
         Key('intersection', self.id)
@@ -311,13 +337,18 @@ class Network:
                 for item in group}
 
     def to_dict(self):
-        return asdict(self)
+        data = asdict(self)
+        for site in data['intersections']:
+            if site['crossing_origin'] is None:
+                del site['crossing_origin']
+        return data
 
     @classmethod
     def from_dict(cls, data):
         return cls(data['uuid'], tuple(Section(**s) for s in data['sections']),
             tuple(Intersection(j['id'], tuple(End(**e) for e in j['ends']), j['radius'],
-                               tuple(j.get('radii', ())), tuple(j.get('radius_modes', ())))
+                               tuple(j.get('radii', ())), tuple(j.get('radius_modes', ())),
+                               CrossingOrigin.read(j.get('crossing_origin')))
                   for j in data.get('intersections', ())),
             tuple(Bundle(b['id'], tuple(BundleMember(tuple(Traversal(**t) for t in m['path']),
                   m.get('complete', True)) for m in b['members']), tuple(b.get('interior_section_ids', ())), b.get('profile_rise'),

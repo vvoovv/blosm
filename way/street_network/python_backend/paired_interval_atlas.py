@@ -7,7 +7,7 @@ source claims. This changes no pavement, grass hole or incoming profile.
 from dataclasses import dataclass
 import math
 from .model import Key
-from .cycle_dimensional_retry import certify_layout
+from .cycle_dimensional_retry import certify_layout, certify_layout_steps
 from .four_side_charts import quality
 from .mesh import publication_coordinates
 from .partition import CompoundPartitioner
@@ -179,7 +179,8 @@ def _owned_prefix_chart_steps(parent,group,context,claims,proof,previous,failure
         try:
             result=yield from chart.build_steps(group,context)
             yield
-            final=certify_layout(context,result.partition.group,{claim.section_id for claim in group.claims})
+            final = yield from certify_layout_steps(
+                context, result.partition.group, {claim.section_id for claim in group.claims})
             if result.partition.group.members!=group.members or result.partition.group.claims!=group.claims:
                 raise ValueError('Computational owned-prefix normals changed original physical ownership')
             checks=_checks(parent,result)
@@ -198,6 +199,16 @@ def _owned_prefix_chart_steps(parent,group,context,claims,proof,previous,failure
                 energy_recoveries=chart.energy_recoveries,cell_budget=parent.max_cells))
         return result
     raise ValueError('No qualified finite owned-prefix paired atlas: '+str(rows))
+
+
+def retry_owned_prefix_steps(parent, group, context, rejection):
+    """Build the certified original-rim alternative after a slope rejection."""
+    claims = original_intervals(context, group)
+    if len(claims) != 2 or len({claim.bundle for claim in claims}) != 1:
+        raise ValueError('Owned-prefix retry requires the paired terminal claims of one Bundle')
+    proof = yield from certify_layout_steps(context, group, {claim.section_id for claim in group.claims})
+    return (yield from _owned_prefix_chart_steps(
+        parent, group, context, claims, proof, [dict(reason=rejection)], []))
 
 
 def build(parent,group,context,previous):

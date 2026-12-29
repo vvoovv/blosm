@@ -34,6 +34,41 @@ from check_python_street_scene import section_control
 from check_street_terrain import make_terrain
 
 
+def compact_uv(section, stations, meta):
+    """Reconstruct expected coordinates from the saved topology recipe."""
+    from blosm.way.street_network.python_backend.road_layout import row_layout
+    u, _, _ = row_layout(stations, meta)
+    desc = meta['compact_rows_v1']
+    bands = np.asarray(desc['bands'])
+    pitch = section.width / 16
+    if desc.get('version', 1) == 2:
+        cuts = np.array([0., 1.2, 2.9, 4.6, 6.3, 8., 9.7, 11.4, 13.1, 14.8, 16.])
+        aux = [2., 2.9, 3.8, 7.1, 8., 8.9, 12.2, 13.1, 14.]
+        fractions = np.array([.50, .35, .50])
+    else:
+        narrow = 4.8*pitch < .70 and np.max(np.diff(stations)) > 5.85*.8*pitch
+        half = [.94, 1.94] if narrow else [.8, 1.9]
+        cuts = np.array([0., *half, 3.2, 4.7, 6.3, 8.])
+        cuts = np.r_[cuts, 16-cuts[-2::-1]]
+        inner = np.array([4., 5., 6.])
+        left = .6*inner + .4*np.interp(inner, [3, 5, 7], cuts[3:6])
+        aux = np.r_[left, 16-left[::-1]]
+        fractions = np.full(3, .5)
+    compact = np.zeros(len(stations), bool)
+    for a, b in bands:
+        compact[a+1:b] = True
+    keep = np.ones((len(stations), len(cuts)), bool)
+    panels = []
+    for j, roots in desc['panels']:
+        keep[np.asarray(roots)[:, None]+[1, 3], j+1:len(cuts)-1-j] = False
+        x = np.tile(cuts[j] + fractions*(cuts[j+1]-cuts[j]), len(roots))
+        panels.extend(np.r_[x, 16-x])
+    cols = np.concatenate((np.tile(np.arange(17), sum(~compact)),
+                           np.broadcast_to(cuts, keep.shape)[keep & compact[:, None]],
+                           np.tile(aux, 2*len(bands)), panels))
+    return np.column_stack((u, section.offset + (cols-8)*pitch))
+
+
 def stage(name):
     print('UV_STAGE', name, flush=True)
 
@@ -90,7 +125,10 @@ def verify_mapping(controller):
             stations = np.asarray(metadata['terrain_stations'])
             across = metadata['transverse_intervals']
             transverse = section.offset + .5 * section.width * np.linspace(-1., 1., across + 1)
-            points = np.column_stack((np.repeat(stations, across + 1), np.tile(transverse, len(stations))))
+            if 'compact_rows_v1' in metadata:
+                points = compact_uv(section, stations, metadata)
+            else:
+                points = np.column_stack((np.repeat(stations, across + 1), np.tile(transverse, len(stations))))
             expected = points[entry['ids']]
             np.testing.assert_allclose(uv, expected, atol=4e-6, rtol=1e-7, err_msg=key)
             roads += 1

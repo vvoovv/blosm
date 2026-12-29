@@ -1,6 +1,6 @@
 """Compare complete fixed-rim descents using captured real chart seeds.
 
-Only the gradient workspace is substituted. Boundary pins, energy, iteration
+Compare the original and coordinate-major descents. Boundary pins, energy, iteration
 limits, line search and final mesh checks are the same on both sides.
 """
 import argparse
@@ -38,7 +38,11 @@ def main():
                 with patch.object(quad_charts, 'QuadGradient', gradient), \
                         patch.object(quad_charts, 'QuadEnergy', energy):
                     start = time.perf_counter()
-                    actual, report = quad_charts.FixedRimQuality(**row['quality_settings']).improve(mesh)
+                    solver = quad_charts.FixedRimQuality(**row['quality_settings'])
+                    if label == 'reference':
+                        actual, report = quad_charts.drain_steps(solver._reference_iterations(mesh))
+                    else:
+                        actual, report = solver.improve(mesh)
                     timings[label].append(time.perf_counter() - start)
                 if expected is None:
                     expected, expected_report = actual, report

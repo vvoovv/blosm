@@ -9,6 +9,7 @@ import numpy as np
 from .four_side_charts import FourSidedQuadChart, quality
 from .mesh import publication_coordinates
 from .model import Key
+from .updates import drain_steps
 from .quad_charts import ChartResult, FixedRimQuality
 from .regions import Region, RegionUnion
 
@@ -17,14 +18,15 @@ class _NarrowAtlas(FourSidedQuadChart):
     def accepted(self, report):
         return report['maximum_edge_ratio'] <= self.maximum_ratio
 
-    def build(self, boundary):
+    def build_steps(self, boundary):
         points = np.asarray(boundary, dtype=float)
         if len(points) < 4 or len(points) % 2:
             raise ValueError('Separator atlas needs an even prescribed rim')
         RegionUnion().build((Region(Key('separator_atlas', 0), points),))
-        options = self.corners(points, minimum_corner_angle=self.minimum_corner_angle,
+        options = yield from self.corners_steps(points, minimum_corner_angle=self.minimum_corner_angle,
             minimum_polygon_sine=self.minimum_polygon_sine, include_smooth_corners=True)
         for score, corners in options[:self.max_candidates]:
+            yield
             try:
                 initial, counts = self.map(points, corners)
                 report = quality(initial)
@@ -33,7 +35,7 @@ class _NarrowAtlas(FourSidedQuadChart):
             variants = [(initial, dict(power=0, steps=0))]
             if report['maximum_edge_ratio'] <= 2.*self.maximum_ratio:
                 for power in (2, 1):
-                    candidate, improvement = FixedRimQuality(iterations=self.quality_iterations, power=power).improve(initial)
+                    candidate, improvement = yield from FixedRimQuality(iterations=self.quality_iterations, power=power).improve_steps(initial)
                     variants.append((candidate, dict(power=power, **improvement)))
             for candidate, improvement in variants:
                 try:
@@ -58,5 +60,9 @@ class _NarrowAtlas(FourSidedQuadChart):
 
 
 def build_hole_disk(patterns, boundary, spacing, max_cells, quality_iterations):
-    return _NarrowAtlas(patterns, max_cells=max_cells, max_candidates=128, quality_iterations=quality_iterations,
-        minimum_corner_angle=.03, minimum_polygon_sine=.01, include_smooth_corners=True).build(boundary)
+    return drain_steps(build_hole_disk_steps(patterns, boundary, spacing, max_cells, quality_iterations))
+
+
+def build_hole_disk_steps(patterns, boundary, spacing, max_cells, quality_iterations):
+    return (yield from _NarrowAtlas(patterns, max_cells=max_cells, max_candidates=128, quality_iterations=quality_iterations,
+        minimum_corner_angle=.03, minimum_polygon_sine=.01, include_smooth_corners=True).build_steps(boundary))

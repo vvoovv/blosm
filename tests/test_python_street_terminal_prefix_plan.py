@@ -74,7 +74,10 @@ class TerminalPrefixPlanTests(unittest.TestCase):
         before = context.network.to_dict()
         plan = TerminalMergedBundlePlan.build(context, bundle)
         metadata = plan.pavement(context).metadata
+        proof = metadata['remainder']['fixed_grass_reconciliation']
+        self.assertTrue(proof['explicit_physical_reconstruction'])
         for check in metadata['stored_checks']:
+            self.assertLessEqual(check['maximum_slope'], .1+1e-6)
             self.assertLessEqual(check['stored_quality']['maximum_edge_ratio'], 8.)
             self.assertEqual(check['drainage']['maximum_fill'], 0.)
             if check['material'] == 'pavement':
@@ -84,6 +87,19 @@ class TerminalPrefixPlanTests(unittest.TestCase):
         for part in (plan.pavement(context), plan.separator(context)):
             np.testing.assert_array_equal(part.mesh.xyz[:, 2], np.full(len(part.mesh.xyz), plan.datum))
         self.assertEqual(context.network.to_dict(), before)
+
+    def test_grass_correction_preserves_the_evaluation_rim_at_display_scale(self):
+        context, bundle = prepared_run(exaggeration=10.)
+        plan = TerminalMergedBundlePlan.build(context, bundle)
+        grass = plan.separator(context)
+        proof = grass.metadata['remainder']['fixed_grass_reconciliation']
+        for key in ('exact_xy', 'exact_quads', 'exact_boundary'):
+            self.assertTrue(proof[key])
+        self.assertEqual(proof['physical_publication_scale'], 10.)
+        self.assertLessEqual(proof['maximum_stored_physical_slope'], .1+1e-7)
+        self.assertLessEqual(grass.mesh.quad_slopes(10.).max(), .1+1e-7)
+        self.assertLess(proof['maximum_interior_height_change'], .009)
+        self.assertEqual(proof['drainage']['maximum_fill'], 0.)
 
     def test_original_complete_run_keeps_profiles_uv_query_and_cached_source_products(self):
         context, bundle = prepared_run()

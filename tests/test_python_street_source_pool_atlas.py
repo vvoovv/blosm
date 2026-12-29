@@ -17,6 +17,14 @@ from test_python_street_source_rim_normalization import fixture
 
 
 class SourcePoolAtlasTests(unittest.TestCase):
+    def test_early_corridor_is_limited_to_compact_multi_island_pools(self):
+        from tested_python_streets.direct_quad_layout import early_candidates
+        from tested_python_streets.source_pool_atlas import first_corridor_steps
+        group = replace(self.group, loops=self.group.loops + (self.group.loops[-1],)*2)
+        self.assertEqual(early_candidates(group, .7, None, compact=True), (first_corridor_steps,))
+        self.assertEqual(early_candidates(group, .7, None), ())
+        self.assertEqual(early_candidates(group, .7, None, compact=True, source_heights=False), ())
+
     @classmethod
     def setUpClass(cls):
         cls.context,cls.group=prepare(ring())
@@ -55,7 +63,7 @@ class SourcePoolAtlasTests(unittest.TestCase):
         old=fixture();ctx=SimpleNamespace(network=SimpleNamespace(settings=Settings()),patterns=PatternLibrary())
         chart=CompoundQuadChart(ctx.patterns)
         expected=chart._build(old,ctx,require_quality=True)
-        with patch('tested_python_streets.source_pool_atlas.build',side_effect=AssertionError('old route changed')):
+        with patch('tested_python_streets.source_pool_atlas.build_steps',side_effect=AssertionError('old route changed')):
             actual=chart.build(old,ctx)
         np.testing.assert_array_equal(actual.mesh.xyz,expected.mesh.xyz)
         np.testing.assert_array_equal(actual.mesh.quads,expected.mesh.quads)
@@ -65,7 +73,12 @@ class SourcePoolAtlasTests(unittest.TestCase):
         certificate=admission(group,context)
         sentinel=SimpleNamespace(metadata={'original_source_cycle_atlas':{'maximum_corridor_attempts':3}})
         chart=CompoundQuadChart(context.patterns)
-        with patch('tested_python_streets.source_cycle_atlas.build',return_value=sentinel) as atlas:
+        def stepped(*args, first_only=False):
+            self.assertFalse(first_only)
+            yield
+            return sentinel
+
+        with patch('tested_python_streets.source_cycle_atlas.build_steps',side_effect=stepped) as atlas:
             result=chart.build(group,context)
         self.assertIs(result,sentinel)
         self.assertIs(atlas.call_args.args[1],group)

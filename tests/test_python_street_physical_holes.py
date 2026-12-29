@@ -1,7 +1,7 @@
 """Certified physical rims with holes retain their boundaries and quad guards."""
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import math
 import unittest
 import numpy as np
@@ -11,6 +11,7 @@ from test_python_street_partition import inputs
 from tested_python_streets import model
 from tested_python_streets.compounds import CompoundGroup, RimSegment, RimSpan, rim_label
 from tested_python_streets.mesh import publication_coordinates
+from tested_python_streets.ordinary_half_charts import OrdinaryHalfNormalCuts
 from tested_python_streets.partition import CompoundPartitioner, CompoundQuadChart
 from tested_python_streets.patterns import PatternLibrary
 from tested_python_streets.physical_hole_cuts import PhysicalHoleCuts, PhysicalHoleCutError
@@ -43,7 +44,39 @@ def holed_region(holes, angle=0., offset=(0., 0.)):
     return CompoundGroup((owner,), (), (), loops, object())
 
 
+def _use_existing_rim(self, value):
+    yield
+    return value
+
+
 class PhysicalHolePartitionTests(unittest.TestCase):
+    def test_single_rim_uses_specialized_cut_policy(self):
+        context = SimpleNamespace(network=SimpleNamespace(settings=SimpleNamespace(curve_tolerance=.005)))
+        group = holed_region(())
+        scope = SimpleNamespace(source=SimpleNamespace(ranges={1: ((0., 1.),)}), validate=Mock())
+        normal = OrdinaryHalfNormalCuts(scope)
+        def finish_cuts(*_):
+            yield
+            return ()
+
+        original_normal_cuts = Mock(side_effect=finish_cuts)
+        normal._cuts_steps = original_normal_cuts
+
+        class CustomCuts(PhysicalHoleCuts):
+            def cuts(self, group, context):
+                return ()
+
+        for policy in (normal, CustomCuts()):
+            with self.subTest(policy=type(policy).__name__):
+                chart = CompoundQuadChart(PatternLibrary(), four_sided=True,
+                    partitioner=CompoundPartitioner(policy, require_visibility=False))
+                with patch.object(AnalyticalBoundarySampler, 'build_steps', _use_existing_rim):
+                    result = chart.build(group, context, require_quality=False)
+                self.assertEqual(len(result.partition.cuts), 0)
+                self.assertLess(result.partition.area_error, 1e-7)
+        scope.validate.assert_called_once_with(context, group)
+        self.assertEqual(original_normal_cuts.call_args.args[2], ())
+
     def test_one_and_two_holes_keep_exact_rims_area_and_conforming_positive_quads(self):
         context = SimpleNamespace(network=SimpleNamespace(settings=SimpleNamespace(curve_tolerance=.005)))
         cases = (((-2., -1., 2., 1.),), ((-2., -.078, 2., .078),),
@@ -53,7 +86,7 @@ class PhysicalHolePartitionTests(unittest.TestCase):
             for angle, offset in ((0., (0., 0.)), (.713, (1200., -1800.))):
                 with self.subTest(holes=len(holes), angle=angle):
                     group = holed_region(holes, angle, offset)
-                    with patch.object(AnalyticalBoundarySampler, 'build', lambda self, value: value):
+                    with patch.object(AnalyticalBoundarySampler, 'build_steps', _use_existing_rim):
                         result = CompoundQuadChart(PatternLibrary()).build(group, context)
                     self.assertEqual(len(result.holes), len(holes))
                     self.assertTrue(result.metadata['physical_hole_partition'])
@@ -110,7 +143,7 @@ class PhysicalHolePartitionTests(unittest.TestCase):
     def test_finite_cut_exhaustion_is_distinct_from_invalid_physical_inputs(self):
         group = holed_region(((-2., -1., 2., 1.),))
         policy = PhysicalHoleCuts()
-        with patch.object(policy, '_cuts', side_effect=ValueError('uncut hole')) as cuts:
+        with patch.object(policy, '_cuts_steps', side_effect=ValueError('uncut hole')) as cuts:
             with self.assertRaises(PhysicalHoleCutError):
                 policy.cuts(group, None)
         self.assertEqual(cuts.call_count, 4)

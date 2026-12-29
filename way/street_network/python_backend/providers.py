@@ -33,7 +33,14 @@ class RoadSampling:
         return cls(metadata['start'], metadata['end'], metadata.get('local_curvature_sampling', False))
 
     def samples(self, path, settings):
-        return path.samples(self.first, self.last, settings.spacing, local_curvature=self.local_curvature)
+        return self.grid(path, settings)[0]
+
+    def grid(self, path, settings, profile=None):
+        original = path.samples(self.first, self.last, settings.spacing, local_curvature=self.local_curvature)
+        if path.exact:
+            return original, None
+        from .road_grading import graded_road_grid
+        return graded_road_grid(path, original, settings, profile)
 
 
 @dataclass(frozen=True)
@@ -137,17 +144,23 @@ class CarriagewayProvider(FeatureProvider):
         from .profiles import memberships
         from .routes import RouteTopology
         from .ownership import PLAN, has_junctions
+        from .carriageway_clearance import clearance_neighbors, dependencies
         membership = memberships(network)
         attachments = RouteTopology(network).attachments(network)
+        neighbors = clearance_neighbors(network, attachments)
         for section in network.sections:
+            peers = neighbors.get(section.id, ()) if section.width_inferred else ()
+            clearance_deps = dependencies(network, peers, attachments, membership)
             junctions = attachments[section.id]
             deps = (section.key, Key('path', section.id), Key('profile', section.id),
                     *sorted({junction.layout_key for junction, end in junctions}),
                     *((Key('bundle_plan', membership[section.id][0].id),) if section.id in membership else ()),
                     *((PLAN,) if has_junctions(network) else ()))
+            deps = tuple(sorted(set(deps) | clearance_deps))
             yield Task(Key('road', section.id), deps,
-                       lambda context, source=section, joins=junctions: self.build(context, source, joins),
-                       version='2',
+                       lambda context, source=section, joins=junctions, peers=peers:
+                           self.build(context, source, joins, clearance=(peers, attachments, membership)),
+                       version='7-balanced-road-rows',
                        signature=lambda context, dependencies=deps, joins=junctions, sid=section.id:
                            self.signature(context, dependencies, joins, sid))
 
@@ -213,7 +226,7 @@ class CarriagewayProvider(FeatureProvider):
         return metadata
 
     @staticmethod
-    def build(context, section, attachments, *, source_interval=None):
+    def build(context, section, attachments, *, source_interval=None, clearance=None):
         path = context[Key('path', section.id)]
         profile = context[Key('profile', section.id)]
         metadata = CarriagewayProvider.span_metadata(context, section, attachments)
@@ -257,33 +270,69 @@ class CarriagewayProvider(FeatureProvider):
         # Tighten sampling only beside the newly certified Smooth-seam
         # fallback. Preserve every previously qualified road's row layout.
         refine_sampling = metadata.get('local_curvature_sampling', False)
-        stations = RoadSampling(first, last, refine_sampling).samples(path, settings)
+        bend_profile = profile if member is None and source_interval is None else None
+        stations, transverse = RoadSampling(first, last, refine_sampling).grid(path, settings, bend_profile)
         from .intersections import half_intervals
         across = 2 * half_intervals(settings)
         # Path spacing is not assumed uniform; compulsory Exact control rows
         # and curvature samples remain where needed. The grid caches topology.
-        grid = context.patterns.grid(len(stations) - 1, across)
         p, _, normal = path.frame(stations)
-        q = np.linspace(-1., 1., across + 1)
-        xy = p[:, None, :] + (section.offset + .5 * section.width * q)[None, :, None] * normal[:, None, :]
-        xyz = np.empty((len(stations), across + 1, 3))
-        xyz[..., :2] = xy
-        xyz[..., 2] = profile.datum + profile.value(q) * settings.exaggeration
-        # Increasing station followed by increasing rightward distance winds
-        # clockwise in XY. Reverse every directly generated quad consistently.
-        mesh = Mesh(xyz.reshape(-1, 3), grid.quads[:, ::-1])
-        mesh.seams = {0: np.arange(across + 1),
-                      1: np.arange((len(stations) - 1) * (across + 1), len(stations) * (across + 1))}
-        from .uv import RoadMapping, apply_mapping
-        mesh = apply_mapping(mesh, RoadMapping(
-            np.repeat(stations, across + 1),
-            np.tile(section.offset + .5 * section.width * q, len(stations))))
+        q = np.linspace(-1., 1., across + 1) if transverse is None else transverse
+        offsets = np.broadcast_to(section.offset + .5 * section.width * q, (len(stations), across + 1))
+        insets = None
+        if clearance is not None and clearance[0] and source_interval is None:
+            from .carriageway_clearance import fit
+            trial = fit(context, section, stations, *clearance)
+            if trial.any():
+                insets = trial
+                offsets = section.offset + q * (.5 * section.width
+                    - np.where(q < 0., insets[:, :1], insets[:, 1:]))
+        compact = None
+        if (across == 16 and transverse is None and insets is None and source_interval is None
+                and computation is None and not refine_sampling):
+            from .road_layout import build
+            compact = build(section, profile, settings, stations, p, normal)
+        if compact is not None:
+            mesh, recipe = compact
+        else:
+            grid = context.patterns.grid(len(stations) - 1, across)
+            xy = p[:, None, :] + offsets[:, :, None] * normal[:, None, :]
+            xyz = np.empty((len(stations), across + 1, 3))
+            xyz[..., :2] = xy
+            xyz[..., 2] = profile.datum + profile.value(q) * settings.exaggeration
+            # Increasing station followed by increasing rightward distance winds
+            # clockwise in XY. Reverse every directly generated quad consistently.
+            mesh = Mesh(xyz.reshape(-1, 3), grid.quads[:, ::-1])
+            mesh.seams = {0: np.arange(across + 1),
+                          1: np.arange((len(stations) - 1) * (across + 1), len(stations) * (across + 1))}
+            from .uv import RoadMapping, apply_mapping
+            mesh = apply_mapping(mesh, RoadMapping(
+                np.repeat(stations, across + 1),
+                offsets.ravel()))
         quality = mesh.validate()
         metadata = dict(start=first, end=last, quality=quality,
                     transverse_intervals=across, profile_half=profile.half, compound_spans=covered,
                     junction_spans=junction_spans, transition_spans=transition_spans,
                     terrain_stations=stations.tolist(), terrain_datum=float(profile.datum),
                     uv_mapping='road_station_transverse_metres')
+        if compact is not None:
+            metadata['compact_rows_v1'] = recipe
+        if insets is not None:
+            from .mesh import publication_coordinates
+            from .four_side_charts import quality as planar_quality
+            stored = mesh.with_positions(publication_coordinates(mesh.xyz, 1., physical=True))
+            for candidate in (mesh, stored):
+                shape = planar_quality(candidate)
+                if shape['maximum_edge_ratio'] > 8. or shape['minimum_corner_sine'] < .03:
+                    raise ValueError('Inferred road width fit exceeds quad shape limits')
+            physical = mesh.with_positions(mesh.xyz.copy())
+            physical.xyz[:, 2] = np.broadcast_to(profile.datum + profile.value(q), offsets.shape).ravel()
+            limit = max(.10, 4. * profile.rise / (section.width * (1. + abs(profile.half))))
+            if max(physical.quad_slopes()) > limit + 1e-8:
+                raise ValueError('Inferred road width fit exceeds the physical slope limit')
+            active = np.flatnonzero(np.any(insets > 0., axis=1))
+            rows = np.arange(active[0] - 1, active[-1] + 2)
+            metadata['facing_edge_clearance'] = dict(stations=stations[rows].tolist(), insets=insets[rows].tolist())
         if computation is not None:
             metadata['computational_source_interval'] = computation
         if refine_sampling:
@@ -293,6 +342,9 @@ class CarriagewayProvider(FeatureProvider):
                 source_deviation_limit=path.deviation_limit, alignment_limit=path.alignment_limit, bends=path.local_bends,
                 shared_ends={str(end): dict(radius=bend.radius, setback=bend.setback)
                              for end, bend in path.endpoint_bends.items()})
+            if getattr(path, 'anchor_run', None) is not None:
+                metadata['centerline_smoothing'].update(method='anchored_tangent_cubics',
+                                                        anchor_run=path.anchor_run)
         if getattr(path, 'coalescing', None) is not None:
             metadata['centerline_control_coalescing'] = path.coalescing
         if getattr(path, 'radius_reserve_fallback', None) is not None:
@@ -363,8 +415,13 @@ class FurnitureProvider(FeatureProvider):
             raise ValueError(f'Furniture {placement.id} station lies outside its generated road span')
         side = 1. if placement.side == 'RIGHT' else -1.
         p, tangent, normal = path.frame(placement.station)
-        position = p + (section.offset + side * (.5 * section.width + placement.offset)) * normal
-        q = np.clip(side * (1. + 2. * placement.offset / section.width), -1., 1.)
+        half_width = .5 * section.width
+        clearance = road.metadata.get('facing_edge_clearance')
+        if clearance is not None:
+            inset = np.asarray(clearance['insets'])[:, int(side > 0)]
+            half_width -= np.interp(placement.station, clearance['stations'], inset, left=0., right=0.)
+        position = p + (section.offset + side * (half_width + placement.offset)) * normal
+        q = np.clip(side * (1. + placement.offset / half_width), -1., 1.)
         height = profile.datum + float(profile.value(q)) * context.network.settings.exaggeration
         if road.metadata.get('composite_owner'):
             bundle_owner = Key.parse(road.metadata['composite_owner'])

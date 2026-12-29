@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from functools import wraps
 import numpy as np
 from .compounds import rim_label
+from .updates import drain_steps
 
 
 _construction=ContextVar('source_exterior_sampling_construction',default=None)
@@ -151,7 +152,7 @@ def _positive_source_phase(source,label,approach,station,side):
     return _phase_knots(source.layout.boundaries[label.index],label,approach,station,side)
 
 
-def tiny_auxiliary_edges(group,settings):
+def tiny_auxiliary_edges(group,settings=None):
     layout=group.physical_layout
     if (layout is None or not group.claims
             or not getattr(layout,'source_cycle_full_width_proof',None)
@@ -160,6 +161,11 @@ def tiny_auxiliary_edges(group,settings):
         return ()
     if (not group.loops or group.loops[0].hole
             or any(not loop.hole for loop in group.loops[1:])):return ()
+    return generated_contact_witnesses(group)
+
+
+def generated_contact_witnesses(group):
+    """Inspect an already admitted exterior without changing its ownership."""
     # This bounds a generated contact interval, not geometric approximation.
     # Projection retains its separate, unchanged one-micrometre allowance.
     limit=.005
@@ -219,11 +225,176 @@ def _typed_chart_failure(failure):
     return isinstance(failure,_chart_failure_types())
 
 
+def steep_contact(group):
+    """Only an exposed generated contact itself may trigger the two-step jump."""
+    xy = group.loops[0].xy
+    lengths = np.linalg.norm(np.roll(xy, -1, axis=0) - xy, axis=1)
+    if not len(lengths) or not np.isfinite(lengths).all() or not 1e-10 < lengths.min() <= .005:
+        return False
+    for witness in tiny_auxiliary_edges(group):
+        i = witness['boundary_segment']
+        if max(lengths[i-1], lengths[(i+1) % len(lengths)]) > 64. * lengths[i]:
+            return True
+    return False
+
+
+def _short_bank(loop, sources, index, direction, approach, lengths):
+    """Follow complete chords on one original port up to the first size jump."""
+    from .source_curb_coordinates import CurbCoordinates
+    n = len(lengths)
+    previous = None
+    for step in range(33):
+        i = (index + direction * (step + 1)) % n
+        span = loop.spans[i]
+        label = rim_label(span, sources)
+        if label.kind != 'curb':
+            return False
+        curve = sources[span.owner].layout.boundaries[label.index]
+        if step == 0:
+            bank = curve
+            coords = getattr(bank, 'source_coordinates', None)
+            if (not isinstance(coords, CurbCoordinates) or coords.approach is not approach
+                    or coords.maximum_chord_error is None or not np.all(coords.sides == direction)):
+                return False
+        edge = step if direction > 0 else len(bank.points) - 2 - step
+        if (curve is not bank or not 0 <= edge < len(bank.points)-1
+                or not np.allclose(bank.points[edge:edge+2], loop.xy[[i, (i+1) % n]], atol=1e-9, rtol=0.)):
+            return False
+        pieces = coords.edge_sources(edge)
+        if len(pieces) != 1:
+            return False
+        piece, = pieces
+        if previous is not None and piece.path is not previous.path:
+            return False
+        if lengths[i] > .005:
+            return step > 0 and lengths[i] > 64. * lengths[(i-direction) % n]
+        lo, hi = sorted((piece.first_station, piece.last_station))
+        knots = piece.path.station(piece.path.knots)
+        if np.any((knots > lo+1e-10) & (knots < hi-1e-10)):
+            return False
+        far = piece.last_station if direction > 0 else piece.first_station
+        if np.any(abs(knots - far) <= 1e-10):
+            return False
+        previous = piece
+    return False
+
+
+def outer_contact_pair(group):
+    """An ordinary exterior with a complete short fillet between two sampled banks."""
+    from .source_circular_intervals import PreparedCircularInterval
+    layout = group.physical_layout
+    if (group.claims or len(group.members) != 1 or len(group.loops) != 1
+            or group.loops[0].hole or not getattr(layout, 'source_cycle_full_width_proof', None)
+            or getattr(layout, 'source_rim_normalization', None)
+            or getattr(layout, 'source_exterior_sampling', None)):
+        return ()
+    loop, = group.loops
+    n = len(loop.xy)
+    if not 8 <= n <= 2048:
+        return ()
+    lengths = np.linalg.norm(np.roll(loop.xy, -1, axis=0) - loop.xy, axis=1)
+    if not 1e-10 < lengths.min() <= .005 or lengths.max() <= 64. * lengths.min():
+        return ()
+    rows = [r for r in generated_contact_witnesses(group)
+            if r['generated_contact_phase'] == 'NEGATIVE_AUXILIARY_CONTACT'
+            and r['facing_height_policy'] == 'ORIGINAL_ZERO_OUTER']
+    if len(rows) != 2 or {r['phase_knots']['curb_side'] for r in rows} != {-1, 1}:
+        return ()
+    a, b = [r['boundary_segment'] for r in sorted(rows, key=lambda r: r['phase_knots']['curb_side'])]
+    count = (b-a) % n + 1
+    if not 4 <= count <= min(n-4, 32):
+        return ()
+    sources = {s.region.owner: s for s in group.footprints}
+    owner = loop.spans[a].owner
+    source = sources[owner].layout
+    labels = [rim_label(loop.spans[i % n], sources) for i in range(a, a+count)]
+    if (any(loop.spans[i % n].owner != owner for i in range(a, a+count))
+            or any(l.kind != 'curb' or l.index != labels[0].index or l.last <= l.first for l in labels)
+            or len(source.corners) != 1):
+        return ()
+    curve = source.boundaries[labels[0].index]
+    circle = getattr(curve, 'original_circle_interval', None)
+    corner, = source.corners
+    if (not isinstance(circle, PreparedCircularInterval) or circle.original_corner is not corner
+            or len(curve.points) != count+1 or {lead.bank_side for lead in circle.auxiliary_leads} != {-1, 1}
+            or not np.allclose(curve.points, loop.xy[np.arange(a, a+count+1) % n], atol=1e-9, rtol=0.)):
+        return ()
+    if not np.allclose([(l.first, l.last) for l in labels],
+                       np.column_stack((curve.stations[:-1], curve.stations[1:])) / curve.length,
+                       atol=1e-9, rtol=0.):
+        return ()
+    try:
+        circle.validate(curve, corner)
+    except ValueError:
+        return ()
+    if (_short_bank(loop, sources, a, -1, corner.first, lengths)
+            and _short_bank(loop, sources, b, 1, corner.second, lengths)):
+        return tuple(rows)
+    return ()
+
+
+def _normalized(group, settings):
+    from .source_rim_normalization import normalize_exterior
+    allowance = min(1e-6, .1 * settings.curve_tolerance)
+    chord = min(.001, .05 * settings.curve_tolerance)
+    if chord + allowance > settings.curve_tolerance:
+        raise ValueError('Derived exterior sampling exhausts the authored curve budget')
+    return normalize_exterior(group, maximum_projection=allowance), allowance, chord
+
+
+def contact_disk_steps(parent, group, context, previous, *, repair_budget):
+    """The product dispatcher has already checked the unmodified source."""
+    from .cycle_dimensional_retry import certify_layout_steps
+    settings = context.network.settings
+    consumed = {claim.section_id for claim in group.claims}
+    witnesses = tiny_auxiliary_edges(group) if group.claims else outer_contact_pair(group)
+    if not witnesses:
+        raise ValueError('Contact sampling needs exposed original curb witnesses')
+    normalized, allowance, chord = _normalized(group, settings)
+    if not group.claims:
+        # source_bank_preparation constructs its exposed fillets with the
+        # same chord budget. Its cap curves carry provenance on the layout.
+        fillets = {s.region.owner for s in group.footprints
+                   if getattr(s.layout, 'source_bank_fillet', None) is not None}
+        for bank in normalized.physical_layout.boundaries:
+            if not bank.ordered_projection:
+                raise ValueError('Contact sampling would reverse a source chord')
+            for owner, _, curve in bank.source_curves:
+                circle = getattr(curve, 'original_circle_interval', None)
+                coords = getattr(curve, 'source_coordinates', None)
+                if circle is not None:
+                    prior = circle.maximum_chord_error
+                elif coords is not None:
+                    coords.validate(curve.points, context)
+                    prior = coords.maximum_chord_error
+                elif owner in fillets:
+                    prior = chord
+                else:
+                    raise ValueError('Missing source curb sampling declaration')
+                if prior is None or not 0. <= prior <= chord + 1e-12:
+                    raise ValueError('Original curb exceeds the contact sampling budget')
+    after = yield from certify_layout_steps(context, normalized, consumed)
+    result = yield from parent.build_steps(normalized, context)
+    final = yield from certify_layout_steps(context, result.partition.group, consumed)
+    maximum = max(row['maximum_projection_error']
+                  for row in normalized.physical_layout.source_rim_normalization)
+    result.metadata['early_contact_sampling'] = dict(
+        witnesses=witnesses,
+        maximum_added_projection=allowance,
+        added_polyline_projection=maximum, composed_curve_error_bound=chord + maximum,
+        authored_curve_budget=settings.curve_tolerance, normalized_width_proof=after,
+        final_width_proof=final, normalization=normalized.physical_layout.source_exterior_sampling)
+    return result
+
+
 def recover_sampling(parent,group,context,failure,*,decline_candidate=False):
+    return drain_steps(recover_sampling_steps(parent,group,context,failure,decline_candidate=decline_candidate))
+
+
+def recover_sampling_steps(parent,group,context,failure,*,decline_candidate=False):
     """Rebuild normal charts once over a source-proven, equally accurate rim."""
     if not _typed_chart_failure(failure) or not eligible(group,context):raise failure
     from .cycle_dimensional_retry import certify_layout
-    from .source_rim_normalization import normalize_exterior
     settings=context.network.settings
     witnesses=tiny_auxiliary_edges(group,settings)
     consumed={claim.section_id for claim in group.claims}
@@ -232,17 +403,16 @@ def recover_sampling(parent,group,context,failure,*,decline_candidate=False):
     # This original-input proof is deliberately OUTSIDE candidate handling.
     # A source failure here is fatal and cannot fall through to old charts.
     before=certify_layout(context,group,consumed)
-    allowance=min(1e-6,.1*settings.curve_tolerance)
-    chord_allowance=min(.001,.05*settings.curve_tolerance)
-    if chord_allowance+allowance>settings.curve_tolerance:
-        raise ValueError('Derived exterior sampling exhausts the authored curve budget')
-    normalized=normalize_exterior(group,maximum_projection=allowance)
+    normalized,allowance,chord_allowance=_normalized(group,settings)
     from .source_strip_containment import SourceStripContainmentError
     stage='candidate width proof'
     try:
         after=certify_layout(context,normalized,consumed)
         stage='candidate chart'
-        result=parent.build(normalized,context)
+        if hasattr(parent, 'build_steps'):
+            result = yield from parent.build_steps(normalized, context)
+        else:
+            result = parent.build(normalized, context)
         stage='final candidate width proof'
         final=certify_layout(context,result.partition.group,consumed)
     except (*_chart_failure_types(),SourceStripContainmentError) as rejection:
@@ -264,10 +434,14 @@ def recover_sampling(parent,group,context,failure,*,decline_candidate=False):
 
 
 def try_primary_sampling(parent,group,context,failure,stage):
+    return drain_steps(try_primary_sampling_steps(parent,group,context,failure,stage))
+
+
+def try_primary_sampling_steps(parent,group,context,failure,stage):
     """Only a recognized failed primary chart can try the generated phase."""
     if not _typed_chart_failure(failure) or not eligible(group,context):return None
     try:
-        result=recover_sampling(parent,group,context,failure,decline_candidate=True)
+        result=yield from recover_sampling_steps(parent,group,context,failure,decline_candidate=True)
     except PrimarySamplingDeclined as rejection:
         state=_construction.get()
         if state is not None:state['declined'][_pool_key(group,context)]=dict(rejection.report,primary_stage=stage)

@@ -28,7 +28,12 @@ class SourceOffsetRuleTests(unittest.TestCase):
         for curve in source.layout.boundaries:
             self.assertTrue(whole_original_curve(context,group,sources,curve))
         conditions,_,limit=CompoundSurfaceBuilder(context.patterns,source_heights=True).boundary_conditions(group,context)
-        self.assertLessEqual(BoundaryJetField(conditions).metadata['maximum_sampled_fit_error'],1e-8)
+        field = BoundaryJetField(conditions)
+        reference = BoundaryJetField(conditions, scratch_bytes=4096)
+        for name in ('coefficients', '_knots', '_offsets', '_start', '_end'):
+            self.assertEqual(getattr(field,name).tobytes(), getattr(reference,name).tobytes())
+        self.assertEqual(field.maximum_boundary_slope, reference.maximum_boundary_slope)
+        self.assertLessEqual(field.metadata['maximum_sampled_fit_error'],1e-8)
         self.assertTrue(self.product.pavement.metadata['source_height_conditions'])
         self.assertLessEqual(float(self.product.physical_pavement.quad_slopes().max()),limit+1e-8)
         self.assertEqual(context.network.to_dict(),before)

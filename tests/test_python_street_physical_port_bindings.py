@@ -2,11 +2,13 @@
 from copy import copy
 from dataclasses import replace
 import unittest
+from unittest.mock import patch
 import _python_street_package
 from test_python_street_hydrated_external_runs import fixture
 from tested_python_streets.model import End, Key
 from tested_python_streets.backend import PythonMeshBackend
 from tested_python_streets.ownership import surface_key
+from tested_python_streets import separator_ports
 from tested_python_streets.separator_ports import (
     PORTS, PHYSICAL_PORT_BINDING_POLICY, VisiblePort, bind_physical_port)
 from tested_python_streets.source_mouths import source_mouths
@@ -89,13 +91,13 @@ class PhysicalPortBindingTests(unittest.TestCase):
 
     def test_port_task_records_the_physical_binding_policy(self):
         backend = PythonMeshBackend(self.context.network.settings)
-        task, = (task for provider in backend.providers for task in provider.tasks(self.context.network)
-                 if task.key == PORTS)
-        self.assertEqual(task.version, PHYSICAL_PORT_BINDING_POLICY)
-        plans = [task for provider in backend.providers for task in provider.tasks(self.context.network)
-                 if task.key.kind == 'bundle_plan']
-        self.assertTrue(plans)
-        self.assertTrue(all(task.version == PHYSICAL_PORT_BINDING_POLICY for task in plans))
+        for policy in (PHYSICAL_PORT_BINDING_POLICY, 'changed-source-mouth-policy'):
+            with self.subTest(policy=policy), patch.object(separator_ports, 'PHYSICAL_PORT_BINDING_POLICY', policy):
+                versions = {task.key: task.version for provider in backend.providers
+                            for task in provider.tasks(self.context.network)}
+                self.assertEqual(versions[PORTS], policy)
+                plan_versions = {version for key, version in versions.items() if key.kind == 'bundle_plan'}
+                self.assertEqual(plan_versions, {policy + '-4-terminal-grass-slopes'})
 
 
 if __name__ == '__main__':

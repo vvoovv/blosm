@@ -127,7 +127,7 @@ class SlopeProjection:
             feasibility_slope=feasibility_slope, height_slabs=height_slabs))
 
     def solve_steps(self, mesh, fixed, *, datum, ceiling, maximum_slope, minimum_heights=None,
-                    feasibility_slope=None, height_slabs=None):
+                    feasibility_slope=None, height_slabs=None, publication_check=None):
         """Project to a slope ball, optionally stopping at a certified feasible mesh.
 
         By default the displacement must converge as well as the constraints.
@@ -173,17 +173,69 @@ class SlopeProjection:
         faces = mesh.quads
         def gradients(z):
             return np.linalg.norm(np.einsum('fcij,fj->fci', coefficient, z[faces]), axis=-1)
-        before = float(gradients(initial).max())
+        initial_slopes = gradients(initial)
+        before = float(initial_slopes.max())
         if (before <= maximum_slope and np.all((initial >= lower) & (initial <= ceiling))
                 and (height_slabs is None or height_slabs.violation(initial) <= self.slope_tolerance)):
             return mesh, dict(iterations=0, maximum=before, maximum_height_change=0., colors=0,
                               estimated_bytes=estimated, construction='fixed-chart height projection')
+        groups = face_colors(faces, fixed, self.max_colors)
+
+        def accepted(heights, iterations, maximum):
+            xyz = mesh.xyz.copy()
+            xyz[:, 2] = heights
+            return Mesh(xyz, faces, mesh.material, dict(mesh.seams)), dict(iterations=iterations,
+                initial_maximum=before, maximum=maximum,
+                maximum_height_change=float(np.max(abs(heights - initial))),
+                squared_displacement=float(np.sum((heights - initial) ** 2)),
+                colors=len(groups), estimated_bytes=estimated,
+                **({} if height_slabs is None else dict(directional_height_rows=len(height_slabs.vertices),
+                    directional_violation=height_slabs.violation(heights))),
+                **({} if feasibility_slope is None else dict(convergence='feasible_surface')),
+                construction='fixed-chart height projection')
+
+        def converged(maximum, movement, heights):
+            slopes_ok = (maximum <= maximum_slope + self.slope_tolerance and movement <= self.height_tolerance
+                         if feasibility_slope is None else maximum <= feasibility_slope)
+            return slopes_ok and (height_slabs is None or height_slabs.violation(heights) <= self.slope_tolerance)
+
+        def exhausted(heights, maximum, movement):
+            xyz=mesh.xyz.copy();xyz[:,2]=heights
+            raise ProjectionIterationBudgetError(
+                f'Height projection did not converge within its iteration budget: slope {maximum:.6f}, step {movement:.3g}',
+                mesh.with_positions(xyz),dict(iterations=self.max_iterations,initial_maximum=before,
+                    maximum=maximum,maximum_height_change=float(np.max(abs(heights-initial))),
+                    squared_displacement=float(np.sum((heights-initial)**2)),
+                    colors=len(groups),estimated_bytes=estimated,
+                    **(dict(publication_check_declined=64) if checked else {}),
+                    construction='last candidate of bounded fixed-chart height projection'))
+
+        checked = False
+        # The trial keeps its own pending corrections. If it declines, the
+        # original arrays and the prepared slab state are ready for a cold solve.
+        from .sparse_projection import scratch_bytes, trial_steps
+        slab_count = 0 if height_slabs is None else len(height_slabs.vertices)
+        if (self.max_iterations and slab_count <= 1536 and
+                estimated + scratch_bytes(len(faces), len(initial), slab_count) <= self.memory_bytes):
+            trial = yield from trial_steps(self, faces, coefficient, groups, initial,
+                initial_slopes, fixed, lower, ceiling, maximum_slope, feasibility_slope, slab_state)
+            if trial is not None:
+                heights, iterations, movement = trial
+                maximum = float(gradients(heights).max())
+                if (math.isfinite(maximum) and np.array_equal(heights[fixed], initial[fixed])
+                        and np.all(heights >= lower - 1e-10) and np.all(heights <= ceiling + 1e-10)):
+                    if converged(maximum, movement, heights):
+                        return accepted(heights, iterations, maximum)
+                    if iterations == self.max_iterations:
+                        exhausted(heights, maximum, movement)
+                del heights
+            del trial
+        del initial_slopes
         free = ~fixed[faces]
         movable = coefficient * free[:, None, None, :]
         gram = np.einsum('fcij,fckj->fcik', movable, movable)
         values, vectors = np.linalg.eigh(gram)
         values = np.maximum(values, 0.)
-        groups = face_colors(faces, fixed, self.max_colors)
         corrections = np.zeros((len(faces), 4, 4))
         box_correction = np.zeros(len(initial))
         heights = initial.copy()
@@ -204,6 +256,13 @@ class SlopeProjection:
                 corners = tuple((coefficient[group, corner], movable[group, corner],
                     values[group, corner], vectors[group, corner]) for corner in range(4))
                 prepared_groups.append((ids, available, constant, corners))
+        # A dense publication solve may already meet the actual buffer contract
+        # before converging to the more conservative internal target. Reserve
+        # space for independent mesh, gradient and drainage checks while the
+        # solver's correction history is live. Keep nearest-point callers exact.
+        check = (publication_check is not None and self.max_iterations > 64
+                 and estimated + (cache_bytes if prepared_groups is not None else 0)
+                 + 1024 * len(faces) + 256 * len(initial) <= self.memory_bytes)
         for iteration in range(self.max_iterations):
             yield
             previous = heights.copy()
@@ -230,27 +289,17 @@ class SlopeProjection:
             box_correction[fixed] = 0.
             maximum = float(gradients(heights).max())
             movement = float(np.max(abs(heights - previous)))
-            converged = (maximum <= maximum_slope + self.slope_tolerance and movement <= self.height_tolerance
-                         if feasibility_slope is None else maximum <= feasibility_slope)
-            if height_slabs is not None:
-                converged=converged and height_slabs.violation(heights) <= self.slope_tolerance
-            if converged:
-                xyz = mesh.xyz.copy()
-                xyz[:, 2] = heights
-                return Mesh(xyz, faces, mesh.material, dict(mesh.seams)), dict(iterations=iteration + 1,
-                    initial_maximum=before, maximum=maximum,
-                    maximum_height_change=float(np.max(abs(heights - initial))),
-                    squared_displacement=float(np.sum((heights - initial) ** 2)),
-                    colors=len(groups), estimated_bytes=estimated,
-                    **({} if height_slabs is None else dict(directional_height_rows=len(height_slabs.vertices),
-                        directional_violation=height_slabs.violation(heights))),
-                    **({} if feasibility_slope is None else dict(convergence='feasible_surface')),
-                    construction='fixed-chart height projection')
-        xyz=mesh.xyz.copy();xyz[:,2]=heights
-        raise ProjectionIterationBudgetError(
-            f'Height projection did not converge within its iteration budget: slope {maximum:.6f}, step {movement:.3g}',
-            mesh.with_positions(xyz),dict(iterations=self.max_iterations,initial_maximum=before,
-                maximum=maximum,maximum_height_change=float(np.max(abs(heights-initial))),
-                squared_displacement=float(np.sum((heights-initial)**2)),
-                colors=len(groups),estimated_bytes=estimated,
-                construction='last candidate of bounded fixed-chart height projection'))
+            if converged(maximum, movement, heights):
+                result, report = accepted(heights, iteration + 1, maximum)
+                if checked:
+                    report['publication_check_declined'] = 64
+                return result, report
+            if check and iteration == 63:
+                checked = True
+                candidate, report = accepted(heights, iteration + 1, maximum)
+                if (yield from publication_check(candidate)):
+                    report.update(convergence='independently_qualified_published_candidate',
+                                  conservative_target_converged=False, publication_check=64)
+                    return candidate, report
+                del candidate, report
+        exhausted(heights, maximum, movement)

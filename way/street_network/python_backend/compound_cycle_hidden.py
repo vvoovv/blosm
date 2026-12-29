@@ -9,6 +9,7 @@ same original road may still contribute an unrelated exterior curb.
 import numpy as np
 from .finite_containment import contains_segment, segment_on_polygon_side
 from .region_pairs import PairBudget, SegmentPairIndex
+from .strip_windows import ChainProof
 
 
 class HiddenCornerExposureError(ValueError):
@@ -25,6 +26,7 @@ def certify_hidden_corners(unresolved, approaches, partitions, loops, consumed, 
     bounds = [(loop.xy, np.roll(loop.xy, -1, axis=0)) for loop in loops if loop.hole]
     indices = [SegmentPairIndex(np.minimum(a,b), np.maximum(a,b), epsilon) for a,b in bounds]
     budget = PairBudget(8_000_000)
+    proof = ChainProof()
     records = []
     for first, last, failure in unresolved:
         chains = []
@@ -38,7 +40,8 @@ def certify_hidden_corners(unresolved, approaches, partitions, loops, consumed, 
                 points = piece.path.point(partitions[sid], offset)
                 if _has_exposed_interval(points, bounds, indices, budget, epsilon):
                     raise HiddenCornerExposureError('A source-cycle hole retains an unresolved original facing source curb',first,last)
-                for a,b in zip(points,points[1:]):
+                unchecked = () if proof.covered(points, loops, epsilon) else zip(points, points[1:])
+                for a,b in unchecked:
                     if (not contains_segment(a,b,outer[0].xy,tolerance=epsilon) or
                             any(not segment_on_polygon_side(a,b,loop.xy,inside=False,tolerance=epsilon)
                                 for loop in loops if loop.hole)):
@@ -105,6 +108,7 @@ def certify_partially_hidden_corners(unresolved, approaches, partitions, loops, 
     bounds = [(loop.xy, np.roll(loop.xy, -1, axis=0)) for loop in loops]
     indices = [SegmentPairIndex(np.minimum(a,b), np.maximum(a,b), epsilon) for a,b in bounds]
     budget = PairBudget(8_000_000)
+    proof = ChainProof()
     records = []
     for first, last, failure in unresolved:
         internal = {end for end in (first, last) if all(
@@ -125,7 +129,8 @@ def certify_partially_hidden_corners(unresolved, approaches, partitions, loops, 
                 if _has_exposed_interval(points, bounds, indices, budget, epsilon, conservative=True):
                     raise HiddenCornerExposureError(
                         'A source-cycle physical boundary retains an unresolved partial facing source curb',first,last)
-                for a,b in zip(points,points[1:]):
+                unchecked = () if proof.covered(points, loops, epsilon) else zip(points, points[1:])
+                for a,b in unchecked:
                     if (not contains_segment(a,b,outer[0].xy,tolerance=epsilon) or
                             any(not segment_on_polygon_side(a,b,loop.xy,inside=False,tolerance=epsilon)
                                 for loop in loops if loop.hole)):

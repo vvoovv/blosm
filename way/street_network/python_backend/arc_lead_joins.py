@@ -265,10 +265,14 @@ def publish_join_steps(planner, group, areas, record, internal):
 
 
 def failed_profile_join(context,group,error_type):
+    return drain_steps(failed_profile_join_steps(context, group, error_type))
+
+
+def failed_profile_join_steps(context,group,error_type):
     """Return the actual rejected join only after the ordinary source-profile rules run."""
     from .compound_surfaces import CompoundSurfaceBuilder
     try:
-        CompoundSurfaceBuilder(context.patterns,source_heights=True).boundary_conditions(group,context)
+        yield from CompoundSurfaceBuilder(context.patterns,source_heights=True).boundary_condition_steps(group,context)
     except error_type as exc:
         return getattr(exc,'join',None)
     except ValueError:
@@ -307,7 +311,7 @@ def reconcile_steps(planner,group):
                     continue
                 if failure is None:
                     from .source_curb_conditions import SourceAnchorConflict
-                    failure=failed_profile_join(planner.context,group,SourceAnchorConflict)
+                    failure=yield from failed_profile_join_steps(planner.context,group,SourceAnchorConflict)
                     if failure is None:
                         return group
                 if not match_join(failure,loop,i,planner.context.network.settings.curve_tolerance):

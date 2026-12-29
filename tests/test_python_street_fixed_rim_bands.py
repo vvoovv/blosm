@@ -12,6 +12,18 @@ from tested_python_streets.model import Key
 
 
 class FixedRimBandTests(unittest.TestCase):
+    def test_one_short_bank_edge_uses_one_seed_quad_and_keeps_the_rim(self):
+        x = np.r_[np.arange(0.,4.,.5),4.,4.004,np.arange(4.5,8.1,.5)]
+        bottom = np.column_stack((x,np.zeros(len(x))))
+        top_x = np.linspace(8.,0.,len(x))
+        top = np.column_stack((top_x,np.full(len(x),2.)))
+        xy = np.vstack((bottom,((8.,.5),(8.,1.),(8.,1.5)),top,((0.,1.5),(0.,1.),(0.,.5))))
+        result = LocalSeparatorBands(PatternLibrary(),spacing=.7,max_cells=4000).build(xy)
+        self.assertEqual(result.metadata['short_intervals'],1)
+        self.assertEqual(result.metadata['rim_certificate']['added_boundary_samples'],0)
+        np.testing.assert_array_equal(result.mesh.xyz[:len(xy),:2],xy)
+        validate_overlaps({Key('grass',0):result.mesh})
+
     def test_cluster_at_rim_origin_retains_every_whole_edge(self):
         # Eight source intervals over 20 mm, between ordinary half-metre edges.
         x = np.r_[np.arange(0.,4.,.5),

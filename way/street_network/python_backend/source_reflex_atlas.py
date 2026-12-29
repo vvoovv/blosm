@@ -4,7 +4,8 @@ from .physical_hole_cuts import PhysicalHoleCuts
 from .reflex_cuts import ReflexCurbCuts
 from .partition import CompoundPartitioner
 from .source_normal_energy import EnergySourceNormalChart
-from .cycle_dimensional_retry import certify_layout
+from .cycle_dimensional_retry import certify_layout_steps
+from .updates import drain_steps
 from .four_side_charts import quality
 from .mesh import publication_coordinates
 from .sampling import AnalyticalBoundarySampler
@@ -27,24 +28,32 @@ def eligible(group):
 
 
 def build(parent,group,context,previous):
+    return drain_steps(build_steps(parent, group, context, previous))
+
+
+def build_steps(parent, group, context, previous, *, collar_budget=None, shared_blocks=False):
     if not eligible(group):
         raise ValueError('Source/reflex atlas needs one complete source-certified physical exterior')
     consumed={claim.section_id for claim in group.claims}
-    before=certify_layout(context,group,consumed)
-    sampled=AnalyticalBoundarySampler(tolerance=context.network.settings.curve_tolerance,
-        spacing=parent.spacing,piecewise=parent.piecewise_sampling).build(group)
+    before=yield from certify_layout_steps(context,group,consumed)
+    sampled=yield from AnalyticalBoundarySampler(tolerance=context.network.settings.curve_tolerance,
+        spacing=parent.spacing,piecewise=parent.piecewise_sampling).build_steps(group)
     policy=SourceReflexCuts(spacing=parent.spacing,source_corridors=True,allow_filled=True)
     chart=EnergySourceNormalChart(parent.patterns,spacing=parent.spacing,max_cells=parent.max_cells,
-        quality_iterations=min(100,parent.quality_iterations),four_sided=True,
+        quality_iterations=min(100,parent.quality_iterations),four_sided=True,collar_budget=collar_budget,
         partitioner=CompoundPartitioner(policy=policy,require_visibility=False))
-    result=chart.build(group,context)
+    if shared_blocks:
+        result = yield from chart._build_steps(group, context, require_quality=True, shared_blocks=True)
+        result.metadata['shared_quad_blocks'] = True
+    else:
+        result=yield from chart.build_steps(group,context)
     current=result.partition.group
     if (current.members!=group.members or current.claims!=group.claims
             or len(sampled.loops)!=len(current.loops)
             or any(not np.array_equal(first.xy,last.xy) or first.spans!=last.spans
                    for first,last in zip(sampled.loops,current.loops))):
         raise ValueError('Source/reflex atlas changed its original physical rim or ownership')
-    after=certify_layout(context,current,consumed)
+    after=yield from certify_layout_steps(context,current,consumed)
     if result.holes or len(result.mesh.quads)>parent.max_cells:
         raise ValueError('Source/reflex atlas changed its hole topology or cell budget')
     result.mesh.validate()

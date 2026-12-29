@@ -1,5 +1,6 @@
 from collections import defaultdict
 from itertools import tee, permutations
+from time import perf_counter
 from mathutils import Vector
 import re
 
@@ -125,7 +126,7 @@ class StreetGenerator():
         # supplies connectivity when the section graph is built below.
         if session is not None:
             session.phase = 'Finding street crossings'
-            session.call(self.findSelfIntersections)
+            yield from self.findSelfIntersectionSteps()
         else:
             self.findSelfIntersections()
         yield None
@@ -226,6 +227,10 @@ class StreetGenerator():
 
     # Find the way segments, that intersect each other.
     def findSelfIntersections(self):
+        for _ in self.findSelfIntersectionSteps():
+            pass
+
+    def findSelfIntersectionSteps(self):
         uniqueSegments = defaultdict(set)
 
         # Determine whether all ways are to be calculated or
@@ -236,6 +241,7 @@ class StreetGenerator():
             getWays = self.wayManager.getAllVehicleWays()
 
         auditedWays = []
+        deadline = perf_counter() + .015
         for way in getWays:
             # ExcludedWayTags is defined in <defs>.
             # It is used also in createWaySectionNetwork().
@@ -243,6 +249,9 @@ class StreetGenerator():
                 continue
             auditedWays.append(way)
             for segment in way.segments:
+                if perf_counter() >= deadline:
+                    yield None
+                    deadline = perf_counter() + .015
                 v1, v2 = (segment.v1[0],segment.v1[1]),  (segment.v2[0],segment.v2[1])
                 if v1 not in uniqueSegments.get(v2,[]):
                     uniqueSegments[v1].add(v2)
@@ -250,10 +259,11 @@ class StreetGenerator():
 
         # SweepIntersector provides a fast implementation of a sweep intersection algorithm.
         intersector = SweepIntersector()
-        self.intersectingSegments = intersector.findIntersections(cleanedSegs)
+        splits = yield from intersector.findIntersectionSteps(cleanedSegs)
         from ..way.connectivity_audit import ConnectivityAudit
-        self.wayManager.streetPreparationAudit = ConnectivityAudit().read(
-            auditedWays, self.intersectingSegments, source_topology=True)
+        audit = yield from ConnectivityAudit().read_steps(auditedWays, splits, source_topology=True)
+        self.intersectingSegments = splits
+        self.wayManager.streetPreparationAudit = audit
 
 
     # Creates the network graph <self.sectionNetwork> for way-sections (ways between crossings).

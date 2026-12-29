@@ -1,4 +1,5 @@
 """Transport a finite source entrance to an independent certified run chart."""
+from .updates import drain_steps
 import math
 import numpy as np
 from .mesh import Mesh
@@ -76,6 +77,9 @@ def _rows(traced,count,exact,tolerance):
 
 
 def _contains(mesh,approach,projection):
+    return drain_steps(_contains_steps(mesh, approach, projection))
+
+def _contains_steps(mesh,approach,projection):
     """Every complete quad remains in the actual finite original strip union."""
     from .regions import Region,RegionUnion,signed_area,_classify
     from .model import Key
@@ -86,11 +90,12 @@ def _contains(mesh,approach,projection):
         first,last=approach.field.curves[2*role:2*role+2]
         xy=np.vstack((first.points,last.points[::-1]))
         operands.append(Region(Key('bridge_source_strip',role),xy if signed_area(xy)>0. else xy[::-1]))
-    loops=RegionUnion(max_segments=20000).build(operands)
+    loops=yield from RegionUnion(max_segments=20000).build_steps(operands)
     outer=[l.xy for l in loops if not l.hole];holes=[l.xy for l in loops if l.hole]
     if len(outer)!=1:raise ValueError('Chart transport needs one connected finite original strip union')
     band=projection+1e-7
     for face in mesh.quads:
+        yield None
         polygon=mesh.xyz[face,:2]
         for a,b in zip(polygon,np.roll(polygon,-1,axis=0)):
             if not contains_segment(a,b,outer[0],tolerance=band):
@@ -246,6 +251,9 @@ def _overlap(field,first,last):
 
 
 def build(context,approach,station,mouth,target_inventory,*,max_cells=2048):
+    return drain_steps(build_steps(context, approach, station, mouth, target_inventory, max_cells=max_cells))
+
+def build_steps(context,approach,station,mouth,target_inventory,*,max_cells=2048):
     """Return a bounded direct-quad connector and exact front/back interfaces.
 
     Both fields use the same original sampled curb chains over the connector.
@@ -347,7 +355,7 @@ def build(context,approach,station,mouth,target_inventory,*,max_cells=2048):
             if BoundaryDrainage(max_cells=max_cells).fill(stored,fixed)[1]['maximum_fill']>1e-6:
                 raise ValueError('Chart transport creates an interior drainage minimum')
             if not np.array_equal(mesh.xyz[front],mouth):raise ValueError('Chart transport moved the actual junction mouth')
-            containment=_contains(mesh,approach,projection)
+            containment=yield from _contains_steps(mesh,approach,projection)
             if containment['maximum_combined_error']>min(.002,source_budget)+1e-12:
                 raise ValueError('Chart transport exceeds its composed original source-curve error budget')
             report = dict(construction='finite source-curb transport between independent charts',

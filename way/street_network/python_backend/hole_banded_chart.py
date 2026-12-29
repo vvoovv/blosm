@@ -16,6 +16,7 @@ from .model import Key
 from .partition import BoundaryRef, CompoundPartitioner, CompoundQuadChart, JunctionCut
 from .quad_charts import ChartResult
 from .regions import BoundaryLoop, Region, RegionUnion, signed_area
+from .updates import drain_steps
 
 
 def audit(mesh, boundary):
@@ -95,6 +96,10 @@ class _ExactPolyline(PolylineCurb):
 
 
 def build_banded_hole(patterns, boundary, spacing, max_cells, quality_iterations=100):
+    return drain_steps(build_banded_hole_steps(patterns, boundary, spacing, max_cells, quality_iterations))
+
+
+def build_banded_hole_steps(patterns, boundary, spacing, max_cells, quality_iterations=100):
     boundary = np.asarray(boundary, dtype=float)
     if (boundary.ndim != 2 or boundary.shape[1] != 2 or not 4 <= len(boundary) <= 8192
             or not np.isfinite(boundary).all() or signed_area(boundary) <= 0.
@@ -126,12 +131,12 @@ def build_banded_hole(patterns, boundary, spacing, max_cells, quality_iterations
             quality_iterations=quality_iterations, four_sided=True,
             partitioner=CompoundPartitioner(policy=_Bands(count), require_visibility=False))
         try:
-            output = chart._build(group, context, require_quality=True)
+            output = yield from chart._build_steps(group, context, require_quality=True)
             try:
                 report = audit(output.mesh, boundary)
                 correction = None
             except ValueError:
-                output.mesh, correction = chart._correct(output.mesh, retry_rotations=True)
+                output.mesh, correction = yield from chart._correct_steps(output.mesh, retry_rotations=True)
                 report = audit(output.mesh, boundary)
         except ValueError as failure:
             failures.append(str(failure))

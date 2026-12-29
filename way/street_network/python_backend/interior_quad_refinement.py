@@ -30,6 +30,9 @@ class InteriorQuadRefinement:
         return edges,{tuple(edge) for edge in unique[counts==1]}
 
     def _refine(self, mesh, selected):
+        return drain_steps(self._refine_steps(mesh, selected))
+
+    def _refine_steps(self, mesh, selected):
         edges,boundary=self._edges(mesh)
         points=mesh.xyz[mesh.quads,:2]
         lengths=np.linalg.norm(np.roll(points,-1,axis=1)-points,axis=2)
@@ -38,7 +41,9 @@ class InteriorQuadRefinement:
         if not split:
             raise ValueError('Interior refinement cannot split an immutable physical rim edge')
         atlases,total=[],0
-        for row in edges:
+        for index,row in enumerate(edges):
+            if index % 64 == 0:
+                yield None
             pattern=self.patterns.quad(*(3 if tuple(edge) in split else 1 for edge in row))
             total+=len(pattern.quads)
             if total>self.max_cells:
@@ -46,6 +51,8 @@ class InteriorQuadRefinement:
             atlases.append(pattern)
         assembly=Assembler()
         for fi,(q,pattern) in enumerate(zip(mesh.quads,atlases)):
+            if fi % 32 == 0:
+                yield None
             u,v=pattern.uv.T;p=mesh.xyz[q,:2]
             xy=(((1.-u)*(1.-v))[:,None]*p[0]+(u*(1.-v))[:,None]*p[1]
                 +(u*v)[:,None]*p[2]+((1.-u)*v)[:,None]*p[3])
@@ -101,7 +108,7 @@ class InteriorQuadRefinement:
             if not 1<=len(selected)<=self.maximum_candidates:
                 break
             try:
-                refined,remap,split=self._refine(current,selected)
+                refined,remap,split=yield from self._refine_steps(current,selected)
             except ValueError as failure:
                 details['refinement_failure']=str(failure)
                 break

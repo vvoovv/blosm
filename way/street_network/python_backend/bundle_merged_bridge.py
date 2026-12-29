@@ -1,4 +1,5 @@
 """Whole merged-profile mouth transported to its run body cut."""
+from .updates import drain_steps
 import math
 from types import SimpleNamespace
 import numpy as np
@@ -12,12 +13,15 @@ class MergedProfileBridge:
     max_cells = 2048
 
     def build(self, context, approach, station, mouth, *, target_inventory=None):
+        return drain_steps(self.build_steps(context, approach, station, mouth, target_inventory=target_inventory))
+
+    def build_steps(self, context, approach, station, mouth, *, target_inventory=None):
         from .finite_terminal_entrances import FinitePairedEntrance
         if isinstance(approach, FinitePairedEntrance):
             if target_inventory is None:
                 raise ValueError('Finite merged entrance needs its independently certified complete run inventory')
-            from .finite_profile_bridge import build
-            mesh,front,back,report=build(context,approach,station,mouth,target_inventory,max_cells=self.max_cells)
+            from .finite_profile_bridge import build_steps
+            mesh,front,back,report=yield from build_steps(context,approach,station,mouth,target_inventory,max_cells=self.max_cells)
             self.front_ids,self.back_ids=front,back
             self.body_cut=mesh.xyz[back].copy()
             return mesh,report

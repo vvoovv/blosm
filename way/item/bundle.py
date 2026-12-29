@@ -414,7 +414,9 @@ def mergePseudoMinors(streetGenerator, streetGroup, groupIntersections):
     replacedStreets = set() # Streets that have been replaced by a longer street.
     modifiedIsects = set()  # Major intersections, that have been transformed to pseudo minor ones.
     newLongStreets = []     # Merged long streets.
-    for chain in chains:
+    # find_paths visits an unordered set of start nodes. Allocate the derived
+    # Street IDs in source-ID order while retaining each path's direction.
+    for chain in sorted(chains, key=lambda path: tuple(edge[2].id for edge in path)):
         if len(chain) > 1:
             # Create a long street for the concatenation
             longStreet = Street(None,None)

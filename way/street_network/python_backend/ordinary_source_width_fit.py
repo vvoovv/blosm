@@ -4,9 +4,15 @@ import math
 
 from .corner_radii import CornerContactError,CornerRadiusPolicy
 from .source_strip_containment import SourceStripContainmentError
+from .updates import drain_steps
 
 
 def fit(context,site,layout,failure,certify_candidate,*,maximum_candidates=64):
+    return drain_steps(fit_steps(context, site, layout, failure, certify_candidate,
+        maximum_candidates=maximum_candidates))
+
+
+def fit_steps(context, site, layout, failure, certify_candidate, *, certify_steps=None, maximum_candidates=64):
     """Try one STYLE corner at a time with every original mouth kept fixed.
 
     Existing contact candidates and floors are authoritative. Each accepted
@@ -36,6 +42,7 @@ def fit(context,site,layout,failure,certify_candidate,*,maximum_candidates=64):
                 continue
             if tested>=maximum_candidates:
                 raise ValueError('Ordinary source-width fitting exceeds its finite candidate budget')
+            yield
             tested+=1;attempts.append(float(radius))
             trial=dict(corner=index,radius=float(radius));trials.append(trial)
             try:
@@ -63,7 +70,10 @@ def fit(context,site,layout,failure,certify_candidate,*,maximum_candidates=64):
             boundaries[index]=BoundaryCurve(corner,stations,settings.curve_tolerance)
             candidate=replace(layout,corners=tuple(corners),boundaries=tuple(boundaries))
             try:
-                prepared,proof=certify_candidate(context,site,candidate)
+                if certify_steps is None:
+                    prepared,proof=certify_candidate(context,site,candidate)
+                else:
+                    prepared,proof=yield from certify_steps(context,site,candidate)
             except SourceStripContainmentError as rejection:
                 trial.update(result='complete_source_width_rejected',section=rejection.section_id)
                 continue

@@ -17,6 +17,7 @@ from .source_bank_reconciliation import (SourceBankDiscovery,NativeBankWitness,
 from .compounds import rim_label
 
 SOURCE_OWNED_CONNECTOR_POLICY='2-visible-successor-bank-contacts'
+CLIPPED_CORNER_PAIR = 'CLIPPED_CORNERS_ACROSS_CONSUMED_SECTION'
 
 
 @dataclass(frozen=True)
@@ -153,8 +154,12 @@ def discover(planner,group):
 
 def required(planner,group,previous):
     """Return one reservation; existing owner extents are not changed here."""
+    return _reservation(planner, discover(planner,group), previous)
+
+
+def _reservation(planner,candidates,previous):
     used={record.token for record in previous}
-    for proposal,original,witness,a,b,connector in discover(planner,group):
+    for proposal,original,witness,a,b,connector in candidates:
         arms=[]
         for bank,end in zip((proposal.first,proposal.last),(a.end,b.end)):
             arms.append(Approach(bank.path,end,planner.context[Key('profile',bank.path.section.id)]))
@@ -174,6 +179,101 @@ def required(planner,group,previous):
             raise ValueError('Owned connector reservation failed to remove its original clipped-corner switch')
         return record
     return None
+
+
+def reserve_clipped_pair(planner,group,previous):
+    """Extend the two native mouths only for a rejected, source-identified circle/lead join."""
+    from .arc_lead_joins import _parent, failed_profile_join, match_join
+    from .source_curb_conditions import SourceAnchorConflict
+    if not group.claims:
+        return None
+    discovery = None
+    sources = None
+    for li,loop in enumerate(group.loops):
+        for i,span in enumerate(loop.spans):
+            prior = loop.spans[i-1]
+            if prior.owner == span.owner or prior.owner.kind != 'cycle_corner' or span.owner.kind != 'cycle_corner':
+                continue
+            incoming = loop.xy[i]-loop.xy[i-1]
+            outgoing = loop.xy[(i+1)%len(loop.xy)]-loop.xy[i]
+            if incoming[0]*outgoing[1]-incoming[1]*outgoing[0] >= -1e-5*np.linalg.norm(incoming)*np.linalg.norm(outgoing):
+                continue
+            if sources is None:
+                sources = {area.region.owner:area for area in group.footprints}
+            circle = _parent(group,loop,sources,i-1,True)
+            lead = _parent(group,loop,sources,i,False)
+            if (circle is None or circle.lead is not None or lead is None or lead.lead is None
+                    or lead.lead.bank_side != 1 or abs(lead.exposed[1]-1.) > 1e-9):
+                continue
+            if discovery is None:
+                failure = failed_profile_join(planner.context,group,SourceAnchorConflict)
+                if failure is None:
+                    return None
+                discovery = SourceBankDiscovery(planner.context,group)
+            if not match_join(failure,loop,i,1e-8):
+                continue
+            for parent in (circle,lead):
+                parent.declaration.validate(parent.curve,parent.declaration.original_corner)
+            first = discovery.describe(prior,True)
+            if not isinstance(first,CircularCornerWitness) or not discovery.visible_anchor(loop,i-1,first,entry=True):
+                continue
+            # Follow the declared exit lead to the actual exposed native bank.
+            k = i
+            while loop.spans[k].owner == span.owner:
+                label = rim_label(loop.spans[k],discovery.sources)
+                if (label.kind,label.index) != ('curb',lead.index):
+                    break
+                k = (k+1) % len(loop.spans)
+            target = discovery.describe(loop.spans[k],False)
+            if not isinstance(target,NativeBankWitness):
+                continue
+            candidate = _clipped_pair_candidate(planner,discovery,first,lead,target,li,i,loop.xy[i])
+            if candidate is not None:
+                return _reservation(planner,(candidate,),previous)
+    return None
+
+
+def _clipped_pair_candidate(planner,d,first,lead,target,li,index,point):
+    if any(len(bank.origins) != 1 for bank in (first.first,first.last,target)):
+        return None
+    start,departure,arrival = (bank.origins[0] for bank in (first.first,first.last,target))
+    far = End(departure.endpoint.section_id,1-departure.endpoint.end)
+    exit_corner = lead.declaration.original_corner
+    through = lead.source.layout.original_junction
+    if (through == first.site or not {departure.endpoint,far} <= d.internal
+            or start.endpoint in d.internal or arrival.endpoint in d.internal
+            or d.by_end.get(far) != through or arrival.site != through
+            or start.outward_side != -1 or arrival.outward_side != 1
+            or End(exit_corner.first.source.id,exit_corner.first.end) != far
+            or End(exit_corner.second.source.id,exit_corner.second.end) != arrival.endpoint):
+        return None
+    for bank,ends in ((first.first,(start.endpoint.end,)),(first.last,(0,1)),(target,(arrival.endpoint.end,))):
+        section = bank.path.section
+        if any(end in section.scope_ends or end in section.selection_ends for end in ends):
+            return None
+    a = _source_approach(planner,start,first.first.path)
+    connector = _source_approach(planner,departure,first.last.path)
+    b = _source_approach(planner,arrival,target.path)
+    if any(arm is None for arm in (a,b,connector)):
+        return None
+    route = planner.topology.trace(departure.endpoint)
+    if (route.terminal_site != through or route.terminal_scope or route.terminal_selection
+            or tuple((v.section_id,v.forward) for v in route.traversals)
+            != tuple((p.section.id,p.forward) for p in connector.path.pieces)):
+        return None
+    far_bank = replace(first.last,station=first.last.path.length if far.end else 0.,
+                       origins=(BankOrigin(through,far,-departure.outward_side),))
+    policies = (d.policy(first.first,first.last,'logical_original_sector'),
+                d.policy(far_bank,target,'owned_connector_exit_sector'))
+    if None in policies:
+        return None
+    rows = tuple((site,end,radius,mode) for site,_,_,sectors in policies for end,radius,mode in sectors)
+    fitted = _policy(rows)
+    if fitted is None:
+        return None
+    proposal = BankSwitch(li,index,CLIPPED_CORNER_PAIR,first.first,target,first.site,*fitted,policies[0][3],tuple(point))
+    walk = OwnedConnectorWalk(departure,through,arrival,tuple(connector.path.pieces),(),rows)
+    return proposal,first,walk,a,b,connector
 
 
 def insert(planner,members,consumed,sources,stations,records,spacing,tolerance):

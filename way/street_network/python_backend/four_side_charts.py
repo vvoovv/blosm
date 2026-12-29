@@ -5,6 +5,7 @@ samples remain authoritative; the cached pattern terminates unequal boundary
 partitions internally. Different local shape energies are construction choices,
 not changes to source dimensions, heights or physical curb curves.
 """
+from .updates import drain_steps
 import itertools
 import math
 import numpy as np
@@ -45,6 +46,13 @@ class FourSidedQuadChart:
 
     @staticmethod
     def corners(boundary, *, minimum_corner_angle=.20, minimum_polygon_sine=.15, include_smooth_corners=False):
+        return drain_steps(FourSidedQuadChart.corners_steps(boundary,
+            minimum_corner_angle=minimum_corner_angle, minimum_polygon_sine=minimum_polygon_sine,
+            include_smooth_corners=include_smooth_corners))
+
+    @staticmethod
+    def corners_steps(boundary, *, minimum_corner_angle=.20, minimum_polygon_sine=.15,
+                      include_smooth_corners=False):
         n = len(boundary)
         if n == 4:
             return [(0., (0, 1, 2, 3))]
@@ -81,6 +89,7 @@ class FourSidedQuadChart:
             block = list(itertools.islice(candidates, _CORNER_CHUNK))
             if not block:
                 break
+            yield
             corners = np.asarray(block, dtype=np.intp)
             counts = np.diff(np.column_stack((corners, corners[:, 0] + n)), axis=1)
             keep = ((counts.min(axis=1) >= 2) & ((counts[:, 0] - counts[:, 2]) % 2 == 0)
@@ -146,15 +155,20 @@ class FourSidedQuadChart:
         return report['maximum_edge_ratio'] <= self.maximum_ratio and report['minimum_corner_sine'] >= .03
 
     def build(self, boundary):
+        return drain_steps(self.build_steps(boundary))
+
+    def build_steps(self, boundary):
         boundary = np.asarray(boundary, dtype=float)
         if boundary.ndim != 2 or boundary.shape[1] != 2 or len(boundary) < 4 or len(boundary) % 2:
             raise ValueError('Four-sided chart needs an even XY rim')
         if len(boundary) // 2 - 1 > self.max_cells:
             raise ValueError('Four-sided rim exceeds its cell budget')
         RegionUnion().build((Region(Key('chart', 0), boundary),))
-        options, attempted = self.corners(boundary, minimum_corner_angle=self.minimum_corner_angle,
-            minimum_polygon_sine=self.minimum_polygon_sine, include_smooth_corners=self.include_smooth_corners), 0
+        options = yield from self.corners_steps(boundary, minimum_corner_angle=self.minimum_corner_angle,
+            minimum_polygon_sine=self.minimum_polygon_sine, include_smooth_corners=self.include_smooth_corners)
+        attempted = 0
         for score, corners in options[:self.max_candidates]:
+            yield None
             attempted += 1
             try:
                 initial, counts = self.map(boundary, corners)
@@ -164,15 +178,15 @@ class FourSidedQuadChart:
             variants = [(initial, report, dict(power=0, steps=0))]
             if not self.accepted(report) and report['maximum_edge_ratio'] <= 2. * self.maximum_ratio:
                 for power in (2, 1):
-                    candidate, improvement = FixedRimQuality(iterations=self.quality_iterations, power=power).improve(initial)
+                    candidate, improvement = yield from FixedRimQuality(iterations=self.quality_iterations, power=power).improve_steps(initial)
                     candidate_report = quality(candidate)
                     variants.append((candidate, candidate_report, dict(power=power, **improvement)))
                     if self.accepted(candidate_report):
                         break
                 if not any(self.accepted(item[1]) for item in variants):
                     candidate, candidate_report, previous = min(variants, key=lambda item: item[1]['maximum_edge_ratio'])
-                    candidate, rotations = QuadEdgeRotations(maximum_ratio=self.maximum_ratio,
-                        max_cells=self.max_cells).improve(candidate, FixedRimQuality(iterations=self.quality_iterations, power=2))
+                    candidate, rotations = yield from QuadEdgeRotations(maximum_ratio=self.maximum_ratio,
+                        max_cells=self.max_cells).improve_steps(candidate, FixedRimQuality(iterations=self.quality_iterations, power=2))
                     variants.append((candidate, quality(candidate), dict(previous=previous, edge_rotations=rotations)))
             accepted = [item for item in variants if self.accepted(item[1])]
             if accepted:

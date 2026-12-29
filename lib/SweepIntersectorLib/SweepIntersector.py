@@ -11,6 +11,7 @@
 #
 
 from collections import defaultdict
+from time import perf_counter
 
 from .SortSeq import SortSeq
 from .PriorityQueue import PriorityQueue
@@ -63,10 +64,19 @@ class SweepIntersector():
                 ...
 
         """
-        self.initializeStructures(origSegList)
+        for _ in self.findIntersectionSteps(origSegList):
+            pass
+        return self.intersectingSegments
+
+    def findIntersectionSteps(self, origSegList):
+        yield from self.initializeStructureSteps(origSegList)
+        deadline = perf_counter() + .015
 
         # Main loop
         while not self.X_structure.empty():
+            if perf_counter() >= deadline:
+                yield None
+                deadline = perf_counter() + .015
             # move <pSweep> to next event point.
             event = self.X_structure.min()
             Segment.pSweep = self.pSweep = self.X_structure.key(event)
@@ -217,10 +227,14 @@ class SweepIntersector():
                     self.computeIntersection(sit)
             self.X_structure.delItem(event)
 
-        self.collectAndSortResult()
+        yield from self.collectAndSortSteps()
         return self.intersectingSegments
  
     def initializeStructures(self,origSegList):
+        for _ in self.initializeStructureSteps(origSegList):
+            pass
+
+    def initializeStructureSteps(self,origSegList):
         """
         Initializes the class using the provided list of segments <origSegList>.
         A vertex <v> is represented as a tuple (x,y).
@@ -228,7 +242,11 @@ class SweepIntersector():
         starting point and <ve> the end point. <origSegList> is a list of segments <s>.
         """
         infinity = 1
+        deadline = perf_counter() + .015
         for segIndex, seg in enumerate(origSegList):
+            if perf_counter() >= deadline:
+                yield None
+                deadline = perf_counter() + .015
             v1, v2 = seg
 
             # Compute an upper bound |Infinity| for the input coordinates
@@ -321,7 +339,15 @@ class SweepIntersector():
         return segment
 
     def collectAndSortResult(self):
+        for _ in self.collectAndSortSteps():
+            pass
+
+    def collectAndSortSteps(self):
+        deadline = perf_counter() + .015
         for seg,isects in self.isectDict.items():
+            if perf_counter() >= deadline:
+                yield None
+                deadline = perf_counter() + .015
             v1,v2 = seg[0]
             segment = self.inorderExtend([v1,v2],v1,v2,isects)
             self.intersectingSegments[seg[0]] = segment

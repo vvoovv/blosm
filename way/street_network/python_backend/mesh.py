@@ -98,15 +98,26 @@ class Mesh:
                 raise ValueError('Invalid UV layer name')
             if np.shape(values) != (len(self.quads), 4, 2) or not np.isfinite(values).all():
                 raise ValueError('Invalid face-corner UV coordinates')
-        points = self.xyz[self.quads, :2]
-        edges = np.roll(points, -1, axis=1) - points
-        jacobians = cross(edges, np.roll(edges, -1, axis=1))
+        ids = self.quads.T
+        x = self.xyz[:, 0][ids]
+        y = self.xyz[:, 1][ids]
+        following = [1, 2, 3, 0]
+        u = x[following]-x
+        v = y[following]-y
+        jacobians = u*v[following]-v*u[following]
         if np.min(jacobians) <= 1e-10:
             raise ValueError('A generated quad is collapsed, inverted or concave')
-        edge_lengths = np.linalg.norm(edges, axis=-1)
-        ratio = np.max(edge_lengths, axis=1) / np.min(edge_lengths, axis=1)
+        lengths = np.sqrt(u*u+v*v)
+        ratio = lengths.max(0)/lengths.min(0)
         return dict(vertices=len(self.xyz), quads=len(self.quads),
                     minimum_corner=float(jacobians.min()), maximum_edge_ratio=float(ratio.max()))
+
+    def validate_published(self, owner):
+        """Retain the product identity when an actual stored face fails validation."""
+        try:
+            return self.validate()
+        except ValueError as error:
+            raise ValueError(f'{owner.text()}: {error}') from error
 
     def quad_slopes(self, exaggeration=1.):
         """Independent physical gradients on a 3x3 grid in each bilinear quad.
@@ -119,21 +130,22 @@ class Mesh:
         if exaggeration <= 0.:
             return np.zeros(len(self.quads))
         maxima = np.zeros(len(self.quads))
-        for start in range(0, len(self.quads), 4096):
-            p = self.xyz[self.quads[start:start + 4096]].copy()
+        # A bilinear patch has three distinct tangents per direction on
+        # this grid. Broadcast their nine pairs in smaller scratch batches.
+        batch = 1024
+        for start in range(0, len(self.quads), batch):
+            p = self.xyz[self.quads[start:start + batch]]
             p[:, :, 2] /= exaggeration
-            measured = np.zeros(len(p))
-            for u in (0., .5, 1.):
-                for v in (0., .5, 1.):
-                    a = (1. - v) * (p[:, 1] - p[:, 0]) + v * (p[:, 2] - p[:, 3])
-                    b = (1. - u) * (p[:, 3] - p[:, 0]) + u * (p[:, 2] - p[:, 1])
-                    determinant = cross(a[:, :2], b[:, :2])
-                    if np.any(abs(determinant) <= 1e-12):
-                        raise ValueError('A quad tangent plane is singular during slope measurement')
-                    gx = (a[:, 2] * b[:, 1] - b[:, 2] * a[:, 1]) / determinant
-                    gy = (a[:, 0] * b[:, 2] - b[:, 0] * a[:, 2]) / determinant
-                    measured = np.maximum(measured, np.hypot(gx, gy))
-            maxima[start:start + len(p)] = measured
+            a0, a1 = p[:, 1] - p[:, 0], p[:, 2] - p[:, 3]
+            b0, b1 = p[:, 3] - p[:, 0], p[:, 2] - p[:, 1]
+            a = np.stack((a0, .5*a0 + .5*a1, a1))[None, :]
+            b = np.stack((b0, .5*b0 + .5*b1, b1))[:, None]
+            determinant = cross(a, b)
+            if np.any(abs(determinant) <= 1e-12):
+                raise ValueError('A quad tangent plane is singular during slope measurement')
+            gx = (a[..., 2]*b[..., 1] - b[..., 2]*a[..., 1]) / determinant
+            gy = (a[..., 0]*b[..., 2] - b[..., 0]*a[..., 2]) / determinant
+            maxima[start:start + len(p)] = np.hypot(gx, gy).max(axis=(0, 1))
         return maxima
 
     def slope_statistics(self, exaggeration=1.):

@@ -66,6 +66,11 @@ class AngularAttachedBody:
                 if np.linalg.norm(cut[-1,:2]-target)>1e-8:
                     raise ValueError('Grass and pavement have different inner cut positions')
                 cut[-1,:2]=target
+                # Both assemblies share the inner crest. Adding a nonzero
+                # datum in the profile can round differently from the field.
+                crest = domain.field.ceiling
+                if abs(cut[-1, 2] - crest) <= 4 * np.spacing(max(1., abs(crest))):
+                    cut[-1, 2] = crest
                 interface['keys'][interface['keys'].index(keys[-1])]=seams[role][1][0 if end==0 else -1]
                 keys[-1]=seams[role][1][0 if end==0 else -1]
                 for point,key in zip(cut,keys):prescribed[key]=point.copy()

@@ -145,7 +145,7 @@ class ExecutionDiagnostics:
         self.calibrations = []
         self.stack = ExitStack()
 
-    def calibrate(self, label):
+    def calibrate(self, label, *, save=True):
         import numpy as np
         before = self.processor.current()
         start = time.perf_counter()
@@ -161,7 +161,8 @@ class ExecutionDiagnostics:
         self.calibrations.append(dict(label=label, python_seconds=python_seconds,
             numpy_seconds=numpy_seconds, check=value, before=before, after=self.processor.current(),
             power=self.processor.power(), trace=repr(sys.gettrace()), profile=repr(sys.getprofile())))
-        self.save()
+        if save:
+            self.save()
 
     def wrapper(self, original, name):
         def call(*args, **kwargs):

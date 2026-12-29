@@ -5,6 +5,7 @@ as an area-free member seam. Actual complete incoming profiles and published
 inner curb chains delimit those spans; only an explicitly unmeshed outer field
 connector may cross a junction's owned area.
 """
+from .updates import drain_steps
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 import numpy as np
@@ -181,6 +182,9 @@ def _partition_source_spans(context,bundle,run,frame,merged_ends,approach):
 
 
 def sample_sources(context, spans, approach, *, max_samples=200000, additional_entrances=()):
+    return drain_steps(sample_sources_steps(context, spans, approach, max_samples=max_samples, additional_entrances=additional_entrances))
+
+def sample_sources_steps(context, spans, approach, *, max_samples=200000, additional_entrances=()):
     """Extend complete original sampling outside a prepared finite prefix."""
     if type(max_samples) is not int or not 2 <= max_samples <= 200000:
         raise ValueError('Merged source samples need a bounded original Path allocation')
@@ -198,6 +202,7 @@ def sample_sources(context, spans, approach, *, max_samples=200000, additional_e
     for role in spans:
         for span in role:
             for visit in span.visits:
+                yield None
                 path = context[Key('path', visit.section_id)]
                 full = path.samples(0., path.length, context.network.settings.spacing,
                     tolerance=.1*context.network.settings.curve_tolerance, max_samples=max_samples)
@@ -214,6 +219,9 @@ def sample_sources(context, spans, approach, *, max_samples=200000, additional_e
 
 
 def evaluation_spans(context, bundle, approach, specifications):
+    return drain_steps(evaluation_spans_steps(context, bundle, approach, specifications))
+
+def evaluation_spans_steps(context, bundle, approach, specifications):
     """Split evaluation intervals around paired owners without new source Ends.
 
     These are preparation descriptors, not accepted pavement. A derived end
@@ -230,6 +238,7 @@ def evaluation_spans(context, bundle, approach, specifications):
             by_source = {v.section_id: (i, v) for i, v in enumerate(span.visits)}
             claimed = []
             for specification in specifications:
+                yield None
                 if specification.near_role == role:
                     continue
                 cut_sources = {key.section_id for key in specification.opposite_cut_keys}
@@ -306,8 +315,12 @@ def evaluation_spans(context, bundle, approach, specifications):
 
 
 def _hydrate_end(context, span, end, index):
+    return drain_steps(_hydrate_end_steps(context, span, end, index))
+
+def _hydrate_end_steps(context, span, end, index):
     """Attach one authoritative physical port without reinterpreting a token."""
     from .prepared_merged_profiles import PreparedMergedMouth
+    from .separator_ports import bind_physical_port_steps
     registry = context[PORTS]
     if end.registry_key is not None:
         key = end.registry_key
@@ -316,19 +329,18 @@ def _hydrate_end(context, span, end, index):
         visible = registry.resolve_derived(key.owner, key.section_id, key.end)
         if visible is None:
             raise AxialChartUnavailable('Derived merged span needs its accepted owner-scoped physical port')
-        binding = bind_physical_port(context, visible, End(key.section_id, key.end))
+        binding = yield from bind_physical_port_steps(context, visible, End(key.section_id, key.end))
     else:
         if end.endpoint is None:
             raise ValueError('An original span port needs its original source End')
         visible = registry.resolve(end.endpoint)
         if visible is None:
             raise AxialChartUnavailable('Original merged span needs its accepted physical port')
-        binding = bind_physical_port(context, visible, end.endpoint)
+        binding = yield from bind_physical_port_steps(context, visible, end.endpoint)
     owner, product = binding.owner, binding.product
     layout, incoming_index = binding.layout, binding.approach_index
     incoming = layout.approaches[incoming_index]
-    distance = layout.outward_stations[incoming_index]
-    aliases = source_mouths(incoming, distance)
+    aliases = binding.aliases
     if end.registry_key is not None:
         matches = [a for a in aliases if not a.original_incidence
                    and (a.endpoint.section_id, a.endpoint.end) == (key.section_id, key.end)]
@@ -453,6 +465,10 @@ def _owned_terminal(context, span, index):
 
 def hydrate_evaluation_spans(context, bundle, approach, specifications, *, spans=None,
                              frame=None, max_samples=200000):
+    return drain_steps(hydrate_evaluation_spans_steps(context, bundle, approach, specifications, spans=spans, frame=frame, max_samples=max_samples))
+
+def hydrate_evaluation_spans_steps(context, bundle, approach, specifications, *, spans=None,
+                             frame=None, max_samples=200000):
     """Hydrate visible leaves with real mouths and finite original curb reserve.
 
     The active source intervals stop at the actual physical mouth aliases.
@@ -462,12 +478,13 @@ def hydrate_evaluation_spans(context, bundle, approach, specifications, *, spans
     No whole-run field or one-sided separation assumption is made here.
     """
     specifications = tuple(specifications)
-    spans = evaluation_spans(context, bundle, approach, specifications) if spans is None else spans
+    if spans is None:
+        spans = yield from evaluation_spans_steps(context, bundle, approach, specifications)
     frame = inventory_frame(context, bundle, approach) if frame is None else frame
     candidates = [a for spec in specifications for a in spec.group.physical_layout.approaches]
     candidates.extend(end.merged_entrance for own in spans for span in own for end in (span.head, span.tail))
     additional = tuple({id(a): a for a in candidates if hasattr(a, 'source_curve_stations')}.values())
-    samples = sample_sources(context, spans, approach, max_samples=max_samples,
+    samples = yield from sample_sources_steps(context, spans, approach, max_samples=max_samples,
                              additional_entrances=additional)
     result, count = [], 0
     for role, own in enumerate(spans):
@@ -482,10 +499,11 @@ def hydrate_evaluation_spans(context, bundle, approach, specifications, *, spans
             span = replace(original, head=replace(original.head), tail=replace(original.tail))
             span = _owned_terminal(context, span, 0)
             span = _owned_terminal(context, span, 1)
-            _hydrate_end(context, span, span.head, 0)
-            _hydrate_end(context, span, span.tail, 1)
+            yield from _hydrate_end_steps(context, span, span.head, 0)
+            yield from _hydrate_end_steps(context, span, span.tail, 1)
             rows, support = [], []
             for i, visit in enumerate(span.visits):
+                yield None
                 path = context[Key('path', visit.section_id)]
                 frame.certify(path, forward=visit.forward)
                 row = (dict(span.source_intervals[i]) if span.source_intervals else

@@ -227,6 +227,16 @@ class PreparedNetworkAdapter:
         MinorJunctionAdapter(self.design).read(snapshot)
         from .bundle_topology import PreparedBundleTopology
         PreparedBundleTopology(self.design.categories).apply(snapshot)
+        context = getattr(manager,'clippedSourceContext',None)
+        if context is not None:
+            from ..clipped_context import resolve_open_ends
+            snapshot.clipped_source_context = resolve_open_ends(
+                context.report(), snapshot.streets.values(), snapshot.retained_physical_streets.values(),
+                free_endpoints=snapshot.junction_origins.get('free_endpoints', ()))
+            if self.recover_boundary_junctions:
+                from .boundary_junctions import BoundaryJunctionAdapter
+                BoundaryJunctionAdapter(self.design,wayCategoryProps,
+                    ground_passages=self.ground_passages).apply(snapshot)
         from .bundle_junctions import BundleJunctionPlanner, BundleJunctionError, BoundedBundlePlanner, CoupledBundlePlanner
         patch_planner = BundleJunctionPlanner()
         for bundle in snapshot.bundles.values():
@@ -249,15 +259,6 @@ class PreparedNetworkAdapter:
         snapshot.coupled_bundle_networks = CoupledBundlePlanner(self.design.categories).review(snapshot)
         from .bundles import PreparedBundleReview
         PreparedBundleReview().apply(snapshot)
-        context = getattr(manager,'clippedSourceContext',None)
-        if context is not None:
-            from ..clipped_context import resolve_open_ends
-            snapshot.clipped_source_context = resolve_open_ends(context.report(),snapshot.streets.values(),
-                                                               snapshot.retained_physical_streets.values())
-            if self.recover_boundary_junctions:
-                from .boundary_junctions import BoundaryJunctionAdapter
-                BoundaryJunctionAdapter(self.design,wayCategoryProps,
-                    ground_passages=self.ground_passages).apply(snapshot)
         return snapshot
 
     def street_support(self, entries):

@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from .arc_lead_joins import failed_profile_join, match_join, publish_join_steps
+from .arc_lead_joins import failed_profile_join_steps, match_join, publish_join_steps
 from .bank_circle_contacts import CircularJoin, OriginalCornerArc
 from .bank_circle_preparation import _bank_knot, closure_steps
 from .updates import drain_steps
@@ -23,13 +23,13 @@ from .source_parent_chain_fillets import ParentChainUnavailable, offset_solution
 from .source_parent_chain_preparation import _refine_strip
 
 
-def _sectors(discovery, banks):
+def _sectors(discovery, banks, *, allow_half_profiles=False):
     """Read the style for the actual side of each original endpoint wherever it belongs."""
     records=[]
     for bank in banks:
         section=bank.path.section
         if (not bank.origins or section.scope_ends or section.selection_ends or
-                discovery.context[Key('profile',section.id)].half):
+                (not allow_half_profiles and discovery.context[Key('profile',section.id)].half)):
             return ()
         for origin in bank.origins:
             end=origin.endpoint
@@ -266,7 +266,7 @@ def reconcile_steps(planner,group,*,check_tangency=False):
             if not check_tangency:
                 if failure is None:
                     from .source_curb_conditions import SourceJetDirectionError
-                    failure=failed_profile_join(planner.context,group,SourceJetDirectionError)
+                    failure=yield from failed_profile_join_steps(planner.context,group,SourceJetDirectionError)
                     if failure is None:
                         return group
                 tolerance=planner.context.network.settings.curve_tolerance

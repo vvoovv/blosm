@@ -1,4 +1,5 @@
 """Direct quad separator intervals bounded by computational cuts and physical tips."""
+from .updates import drain_steps
 import math
 import numpy as np
 from .bundle_angular_curves import RayCurb
@@ -55,6 +56,9 @@ class OpenAngularIsland:
     def __init__(self,domain):self.domain=domain
 
     def build(self,first,last,roots,index,*,distance=.5,shear=.2):
+        return drain_steps(self.build_steps(first, last, roots, index, distance=distance, shear=shear))
+
+    def build_steps(self,first,last,roots,index,*,distance=.5,shear=.2):
         domain=self.domain;context=domain.context;settings=context.network.settings;frame=domain.frame
         upper,lower=(clip_ray(ray,first,last,roots) for ray in domain.rays[1:3])
         closed=(first in roots,last in roots)
@@ -94,7 +98,7 @@ class OpenAngularIsland:
         mapped,counts=chart.map(frame.local(rim),corners)
         xy=frame.world(mapped.xyz[:,:2]);xy[:len(rim)]=rim
         body=Mesh(np.c_[xy,np.full(len(xy),domain.field.ceiling)],mapped.quads,'grass')
-        body,correction=QuadShapeCorrection(max_cells=5000,max_iterations=200).improve(body)
+        body,correction=yield from QuadShapeCorrection(max_cells=5000,max_iterations=200).improve_steps(body)
         if not correction['qualified']:raise ValueError('Open island needs another local body chart')
         keys.extend(('open island',index,'inside',i) for i in range(len(rim),len(body.xyz)))
         assembly=Assembler();assembly.add(body.xyz,body.quads,keys)

@@ -19,7 +19,9 @@ def grid(displaced=False):
 
 
 class SourceCycleAtlasTests(unittest.TestCase):
-    def atlas_dispatch(self, accept):
+    def atlas_dispatch(self, accept, *, first_only=False):
+        from tested_python_streets.source_cycle_atlas import build_steps
+        from tested_python_streets.updates import drain_steps
         group=SimpleNamespace(claims=[SimpleNamespace(section_id=sid) for sid in (1,2,3,4)])
         context={}
         from tested_python_streets.model import Key
@@ -30,7 +32,8 @@ class SourceCycleAtlasTests(unittest.TestCase):
             def __init__(self,*args,**kwargs):
                 self.policy=kwargs['partitioner'].policy;self.energy_recoveries=[]
                 self.max_cells=kwargs['max_cells']
-            def build(self,value,ctx):
+            def build_steps(self,value,ctx):
+                yield
                 token=(self.policy.section_id,self.policy.near_endpoint_fraction)
                 calls.append(token)
                 self_outer.assertEqual(self.max_cells,50000)
@@ -40,10 +43,24 @@ class SourceCycleAtlasTests(unittest.TestCase):
         self_outer=self
         with patch('tested_python_streets.source_cycle_atlas.eligible',return_value=True),\
              patch('tested_python_streets.source_cycle_atlas.certify_layout',return_value={'complete':True}),\
-             patch('tested_python_streets.source_cycle_atlas.SourceCycleEnergyChart',Chart):
-            try:result=build(parent,group,context,[])
+             patch('tested_python_streets.source_cycle_atlas.SourceCycleEnergyChart',Chart),\
+             patch('tested_python_streets.source_cycle_atlas._FirstCorridorChart',Chart):
+            try:
+                result = (drain_steps(build_steps(parent,group,context,[],first_only=True))
+                          if first_only else build(parent,group,context,[]))
             except ValueError:return calls,None
         return calls,result
+
+    def test_first_corridor_has_one_attempt_and_leaves_full_search_available(self):
+        calls,result=self.atlas_dispatch(lambda token:False,first_only=True)
+        self.assertEqual(calls,[(4,0.)])
+        self.assertIsNone(result)
+        calls,result=self.atlas_dispatch(lambda token:True,first_only=True)
+        self.assertEqual(calls,[(4,0.)])
+        self.assertEqual(result.metadata['original_source_cycle_atlas']['maximum_corridor_attempts'],1)
+        calls,result=self.atlas_dispatch(lambda token:token==(3,0.))
+        self.assertEqual(calls,[(4,0.),(3,0.)])
+        self.assertIsNotNone(result)
 
     def test_all_original_corridors_precede_the_bounded_endpoint_retry(self):
         calls,result=self.atlas_dispatch(lambda token:token==(4,.125))

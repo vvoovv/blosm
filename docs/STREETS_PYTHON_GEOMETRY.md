@@ -1,5 +1,10 @@
 # Python street geometry: current construction and continuation points
 
+For the dev151 changes in the street development checkout, see
+[divided crossings and median clearance](STREETS_DIVIDED_CROSSINGS.md)
+and [short jogs between long spans](STREETS_PYTHON_LOCAL_SMOOTHING.md#short-jogs-between-long-spans-dev151).
+The older implementation notes below describe their respective versions.
+
 The current `buildings_gn` runtime adds dev74/dev75
 [bounded local centerline smoothing](STREETS_PYTHON_LOCAL_SMOOTHING.md).
 That document supersedes the historical assumption that Smooth must pass
@@ -2053,6 +2058,20 @@ needed. The transition layout task explicitly depends on every candidate
 physical footprint, so editing a junction arm can change a transition's trims
 even when its two own source centerlines are unchanged. Candidate routes whose
 actual footprint does not reach this Section impose no geometric restriction.
+
+The gap $g$ is a preferred reserve for a smooth transition. If the ordinary
+and curvature-refined searches fail with a quad edge ratio above 8, the
+layout can try one more allocation. Let $r$ be the smallest remaining
+distance to a real opposite mouth on that end. When $g < r < 2g$, the
+taper would get less room than the unchanged road. Both need two rows
+near the shared profile. The split that maximizes $\min(d,r-d)$ is
+$d=r/2$, so the retry uses the increased cap $\min(0.4L,r/2)$.
+The unchanged road keeps at least half the available span. The junction
+mouth and the actual Section widths stay fixed. The retry checks the
+retained road grid and the taper in both numerical and Blender coordinates.
+The constraint record includes the preferred clearance, effective clearance
+and actual retained length. Explicit solver caps, Exact and mixed paths,
+absorbed seams and spans with no clearance keep their existing treatment.
 
 The bounded search tries total-length multipliers $1,1.5,2,3,4$, skipping
 identical capped choices. This is a finite construction policy, not a promise
@@ -4831,3 +4850,36 @@ carriageways retain their individual roads and seam surfaces plus a separator.
 Where carriageways overlap, the Bundle's combined pavement owns these local
 surfaces, and its separator vanishes in the overlap. The original Section and
 Street records retain their identities in either branch.
+
+### A short road ending at a ground-network boundary
+
+When a finite spur meets a continuing wider road, the open cut may
+reach the wide curb. The curb between the cut and the wide mouth keeps
+its original edge elevation. Let $t$ increase from the cut to the mouth
+and let $g$ be the magnitude of the incoming crossfall there. The inward
+slope is $g t^3(10-15t+6t^2)$. It starts at zero on the stationary inner
+edge of the cut and joins the original road at full crossfall. Reverse
+the parameter when the stored curve starts at the mouth.
+
+The union can also expose fragments of the wide road's original banks.
+For these fragments use the native profile and the directed station
+$s(t)=s_0+t(s_1-s_0)$ along the source route. Split evaluation at native
+route seams. Both cases retain their prepared XY samples. The solver
+checks the physical owner, side, station bounds and original route before
+assigning either rule. The road surface stops at the open cut.
+
+### Rounded medians with a curb that turns back
+
+The usual terminal strips follow increasing distance along the median
+axis from the tip. A transverse street can introduce several extrema on
+the end curb. In that case the ordinary terminal uses one layered quad
+patch up to the nearest planned body cut. Its ring follows the two bank
+prefixes, the cut and the complete original curb. Both cut endpoints
+must occur exactly once on their respective banks. The ring must have
+even parity and pass the chart's simplicity and visibility checks.
+
+The patch and body share the entire cut. The height calculation runs
+after joining the panels, so the interior cut provides no artificial
+drainage outlet. The physical and stored grading and slope limits still
+apply. The two arms beside an open ground handoff retain their explicit
+station axes and require increasing station along both banks.

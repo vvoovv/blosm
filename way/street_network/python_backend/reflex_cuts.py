@@ -58,6 +58,20 @@ class ReflexCurbCuts(CutPolicy):
                         key=lambda vertex: np.linalg.norm(points[vertex]-target))
         return index
 
+    def ray_indices(self, turns, spans):
+        """One bisector for each significant run of inward turns."""
+        clusters = []
+        for vertex in np.flatnonzero(turns < -1e-6):
+            if not clusters or vertex != clusters[-1][-1]+1:
+                clusters.append([])
+            clusters[-1].append(int(vertex))
+        if len(clusters) > 1 and clusters[0][0] == 0 and clusters[-1][-1] == len(turns)-1:
+            clusters[0] = clusters.pop()+clusters[0]
+        for indices in clusters:
+            mass = -float(turns[indices].sum())
+            if mass >= self.minimum_turn:
+                yield indices[int(np.searchsorted(np.cumsum(-turns[indices]), mass*.5))]
+
     def cuts(self, group, context):
         if (len(group.loops) != 1 or group.loops[0].hole
                 or (group.physical_layout is None and (group.claims or len(group.members) != 1))):
@@ -71,19 +85,8 @@ class ReflexCurbCuts(CutPolicy):
                            np.sum(np.roll(unit, 1, axis=0)*unit, axis=1))
         sources = {p.region.owner: p for p in group.footprints}
         labels = [rim_label(span, sources) for span in loop.spans]
-        clusters = []
-        for vertex in np.flatnonzero(turns < -1e-6):
-            if not clusters or vertex != clusters[-1][-1]+1:
-                clusters.append([])
-            clusters[-1].append(int(vertex))
-        if len(clusters) > 1 and clusters[0][0] == 0 and clusters[-1][-1] == len(points)-1:
-            clusters[0] = clusters.pop()+clusters[0]
         cuts, seen = [], set()
-        for indices in clusters:
-            mass = -float(turns[indices].sum())
-            if mass < self.minimum_turn:
-                continue
-            index = indices[int(np.searchsorted(np.cumsum(-turns[indices]), mass*.5))]
+        for index in self.ray_indices(turns, loop.spans):
             # The boundary is CCW. Its left normal points into pavement.
             tangent = unit[index]+unit[index-1]
             direction = np.array((-tangent[1], tangent[0]))

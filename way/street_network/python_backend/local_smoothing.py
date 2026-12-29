@@ -43,6 +43,30 @@ def within_source_envelope(coefficients, points, limit):
                for q, first, last, bound in zip(controls, points, points[1:], limits))
 
 
+def anchored_controls(points, tangents, run, tolerance):
+    """Localize the influence of a short jog without moving any source control.
+
+    An endpoint tangent's cubic handle contributes at most 4/27 of the
+    chord length times its change from the straight direction. Use that
+    bound only to skip negligible handles. A separate Bezier hull proof
+    and continuous offset certificate decide acceptance.
+    """
+    controls, directions, origins = [points[0]], [tangents[0]], []
+    for i, (a, b) in enumerate(zip(points, points[1:])):
+        length = np.linalg.norm(b-a)
+        if length > 2.5*run:
+            axis = (b-a)/length
+            for j, anchor in ((i, a+run*axis), (i+1, b-run*axis)):
+                if (4./27.)*length*np.linalg.norm(tangents[j]-axis) > tolerance:
+                    controls.append(anchor)
+                    directions.append(axis)
+                    origins.append(i)
+        controls.append(b)
+        directions.append(tangents[i+1])
+        origins.append(i)
+    return np.asarray(controls), np.asarray(directions), np.asarray(origins)
+
+
 def coalesced_source_indices(points, tolerance, protected=()):
     """Coalesce dense evaluation controls without erasing sharp authored turns.
 

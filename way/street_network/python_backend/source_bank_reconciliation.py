@@ -13,7 +13,7 @@ from .source_curb_coordinates import CurbCoordinates
 from .source_curb_rounding import FiniteSourceBank,fit_banks
 from .generated_junction_curbs import GeneratedJunctionArea
 
-SOURCE_BANK_POLICY='7-finite-local-crossing-of-unequal-outer-banks'
+SOURCE_BANK_POLICY='9-straight-outer-profile-joins'
 
 
 class SourceBankReconciliationError(ValueError):
@@ -465,6 +465,60 @@ class SourceBankDiscovery:
                 tips.append(p.vertex)
         return tips
 
+    def straight_profile_site(self, first, last, point):
+        """A full/half profile change can have a common outer edge and no turn.
+
+        Compare endpoint frames, not secants on the two different offsets.
+        No circle is trimmed here. A real angle, gap or cut remains subject
+        to the original contact and radius policy.
+        """
+        if (first.owner.kind != 'cycle_port' or last.owner.kind != 'cycle_port'
+                or first.path is last.path or first.path.section.width != last.path.section.width):
+            return None
+        sites, centers, tangents, profiles = [], [], [], []
+        for bank, direction in ((first, -1), (last, 1)):
+            path = bank.path
+            section = path.section
+            if (bank.proof != 'EXPLICIT_PREPARED_NATIVE_VERTEX_PARAMETERS'
+                    or len(bank.origins) != 1 or path is not self.context[Key('path', section.id)]):
+                return None
+            origin, = bank.origins
+            end = origin.endpoint.end
+            root = path.length if end else 0.
+            if (origin.endpoint.section_id != section.id or origin.outward_side != direction
+                    or self.by_end.get(origin.endpoint) != origin.site or origin.site not in self.group.members
+                    or bank.side != direction * (1-2*end)
+                    or end in section.scope_ends or end in section.selection_ends
+                    or abs(bank.station-root) > 1e-8
+                    or not any(lo <= root <= hi for lo, hi in bank.intervals)):
+                return None
+            offset = section.offset + .5*section.width*bank.side
+            if np.linalg.norm(path.point(root, offset)-point) > 1e-8:
+                return None
+            center, tangent, _ = path.frame(root)
+            if path.exact:
+                # The offset tangent of a mitered polyline can differ from
+                # the centerline tangent even on its terminal segment.
+                i = len(path.chords)-1 if end else 0
+                delta = path.normals[i+1]-path.normals[i]
+                tangent = path.directions[i] + offset*delta/path.chords[i]
+                if np.linalg.norm(tangent) <= 1e-10:
+                    return None
+                tangent = tangent/np.linalg.norm(tangent)
+            profile = self.context[Key('profile', section.id)]
+            if profile.value(bank.side) != 0. or profile.rise <= 0.:
+                return None
+            profiles.append(profile)
+            centers.append(center)
+            tangents.append(bank.side*tangent)
+            sites.append(origin.site)
+        if (sites[0] != sites[1] or bool(profiles[0].half) == bool(profiles[1].half)
+                or profiles[0].datum != profiles[1].datum
+                or np.linalg.norm(centers[0]-centers[1]) > 1e-8
+                or np.linalg.norm(tangents[0]-tangents[1]) > 1e-10):
+            return None
+        return sites[0]
+
     def sampled_street_continuation(self, proposal):
         """A fitted style arc can be indistinguishable from one original Street seam."""
         from .corner_radii import CornerContactError
@@ -544,6 +598,8 @@ class SourceBankDiscovery:
                 kind=None
                 if isinstance(first,NativeBankWitness) and isinstance(last,NativeBankWitness):
                     if self.continuous(first,last):continue
+                    if not loop.hole and self.straight_profile_site(first,last,loop.xy[index]) is not None:
+                        continue
                     a,b=first,last;kind='DIRECT_ORIGINAL_BANK_SWITCH'
                 elif isinstance(first,CircularCornerWitness) and isinstance(last,NativeBankWitness):
                     if self.same_bank(first.last,last):continue
@@ -669,5 +725,9 @@ def reconcile_steps(planner,group,partitions):
 
 
 def validate_prepared_neighbors(context,groups,layouts):
+    from .generated_junction_curbs import is_generated_junction_area
+    groups = tuple(groups)
+    if not any(is_generated_junction_area(source) for group in groups for source in group.area_footprints):
+        return groups
     from .source_bank_neighbors import validate
     return validate(context,groups,layouts)

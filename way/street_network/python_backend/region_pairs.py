@@ -1,4 +1,5 @@
 """Bounded spatial candidates for exact sampled-boundary intersection tests."""
+from itertools import product
 import math
 import numpy as np
 
@@ -31,33 +32,40 @@ class SegmentPairIndex:
         if not math.isfinite(self.cell):
             raise ValueError('Compound boundary has nonfinite spatial extent')
         self.buckets, self.long_edges = {}, []
-        for index, (low, high) in enumerate(zip(minimum, maximum)):
-            cells = self._cells(low, high)
+        for index, cells in enumerate(self._cell_windows(minimum, maximum)):
             if cells is None:
                 self.long_edges.append(index)
             else:
                 for cell in cells:
                     self.buckets.setdefault(cell, []).append(index)
 
-    def _cells(self, low, high):
-        low = np.nextafter(low - self.epsilon, -np.inf)
-        high = np.nextafter(high + self.epsilon, np.inf)
-        lower, upper = (low - self.origin) / self.cell, (high - self.origin) / self.cell
-        if not np.all(np.isfinite(lower)) or not np.all(np.isfinite(upper)):
-            return None
-        x0, y0 = (math.floor(float(value)) for value in lower)
-        x1, y1 = (math.floor(float(value)) for value in upper)
-        if (x1 - x0 + 1) * (y1 - y0 + 1) > self.MAX_EDGE_CELLS:
-            return None
-        return ((x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1))
+    def _cell_windows(self, minimum, maximum):
+        # Vectorize the outward rounding in bounded chunks. Convert to Python
+        # integers before multiplying extents so a long edge cannot overflow.
+        for start in range(0, len(minimum), self.BATCH_SIZE):
+            low = minimum[start:start + self.BATCH_SIZE]
+            high = maximum[start:start + self.BATCH_SIZE]
+            lower = (np.nextafter(low - self.epsilon, -np.inf) - self.origin) / self.cell
+            upper = (np.nextafter(high + self.epsilon, np.inf) - self.origin) / self.cell
+            finite = np.isfinite(lower).all(axis=1) & np.isfinite(upper).all(axis=1)
+            for left, right, valid in zip(lower, upper, finite):
+                if not valid:
+                    yield None
+                    continue
+                x0, y0 = map(math.floor, left)
+                x1, y1 = map(math.floor, right)
+                if (x1 - x0 + 1) * (y1 - y0 + 1) > self.MAX_EDGE_CELLS:
+                    yield None
+                    continue
+                yield product(range(x0, x1 + 1), range(y0, y1 + 1))
 
     def batches(self, minimum, maximum, budget, *, same=False):
         # Charge queries before allocating the grid's result scratch. Each
         # unique candidate box is charged before its NumPy comparison too.
         budget.charge(len(minimum))
         rows, columns = [], []
-        for row, (low, high) in enumerate(zip(minimum, maximum)):
-            cells = self._cells(low, high)
+        for row, cells in enumerate(self._cell_windows(minimum, maximum)):
+            low, high = minimum[row], maximum[row]
             if cells is None:
                 candidates = range(len(self.minimum))
             else:

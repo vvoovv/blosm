@@ -4,6 +4,7 @@ A mouth can move through compatible Section seams while its original physical
 junction stays put. Record that derived incidence once, without a spatial
 nearest-junction search or a new source endpoint.
 """
+from .updates import drain_steps
 from dataclasses import dataclass, field
 import math
 from .model import End, Key
@@ -36,6 +37,9 @@ class PhysicalPortBinding:
 
 
 def bind_physical_port(context, visible, endpoint):
+    return drain_steps(bind_physical_port_steps(context, visible, endpoint))
+
+def bind_physical_port_steps(context, visible, endpoint):
     """Bind a real published mouth by source identity in its current layout.
 
     The visible index addresses the projected source layout. A completed
@@ -67,6 +71,7 @@ def bind_physical_port(context, visible, endpoint):
         expected = peaks[identity][2]
     matches = []
     for index, (approach, station) in enumerate(zip(layout.approaches, layout.outward_stations)):
+        yield None
         aliases = source_mouths(approach, station)
         for alias in aliases:
             if alias.original_incidence != derived and alias.endpoint == endpoint:

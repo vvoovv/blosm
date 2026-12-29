@@ -286,6 +286,8 @@ class SourceObjects:
                         values[field] = data[0]
                     coordinates = np.asarray([vertex.co for vertex in ordered], dtype=float)
                     points = tuple(map(tuple, (coordinates @ transform[:3,:3].T + transform[:3,3]) * scale))
+                    if float(np.float32(known[identity].width)) != values['width']:
+                        values['width_inferred'] = False
                     sections[identity] = replace(known[identity], points=points, **values)
             finally:
                 if temporary:
@@ -426,7 +428,7 @@ class SceneWriter:
             for key, mesh in changed.items():
                 check()
                 stored = Mesh(publication_coordinates(mesh.xyz, scale, physical=True), mesh.quads)
-                if stored.validate()['maximum_edge_ratio'] > 8.:
+                if stored.validate_published(key)['maximum_edge_ratio'] > 8.:
                     raise ValueError(f'Published quad edge ratio exceeds 8: {key.text()}')
                 nearby[key] = stored
                 yield None

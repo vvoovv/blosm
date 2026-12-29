@@ -39,11 +39,17 @@ def _objective(base, faces, free, scale, offsets, target_sine):
 
 
 def _minimize(evaluate, size):
+    from .updates import drain_steps
+    return drain_steps(_minimize_steps(evaluate, size))
+
+
+def _minimize_steps(evaluate, size):
     """Limited-memory BFGS with bounded descent search, using NumPy only."""
     x = np.zeros(size)
     value, gradient = evaluate(x)
     history = []
     for iteration in range(400):
+        yield
         if value < 1e-14 or np.max(abs(gradient)) < 1e-10:
             break
         direction = gradient.copy()
@@ -64,6 +70,7 @@ def _minimize(evaluate, size):
             descent = float(gradient @ gradient)
         distance = 1.
         for _ in range(24):
+            yield
             delta = -distance*direction
             next_value, next_gradient = evaluate(x+delta)
             if next_value <= value - 1e-4*distance*descent:
@@ -99,7 +106,7 @@ def _adjust(xy, faces, fixed, bad, rings, target_sine):
     scale = np.full(len(base), np.inf)
     np.minimum.at(scale, local, lengths)
     np.minimum.at(scale, np.roll(local, -1, axis=1), lengths)
-    step, iterations = _minimize(lambda x: _objective(base, local, free, scale[free], x, target_sine), 2*len(free))
+    step, iterations = yield from _minimize_steps(lambda x: _objective(base, local, free, scale[free], x, target_sine), 2*len(free))
     xy[ids[free]] += step.reshape(-1, 2)*scale[free, None]
     return iterations
 
@@ -211,6 +218,11 @@ def grade_dense_steps(mesh, max_cells):
 
 
 def grade(mesh, max_cells, *, narrow_grass_disk=False):
+    from .updates import drain_steps
+    return drain_steps(grade_steps(mesh, max_cells, narrow_grass_disk=narrow_grass_disk))
+
+
+def grade_steps(mesh, max_cells, *, narrow_grass_disk=False):
     boundary = _fixed_rim(mesh, max_cells)
     xy = mesh.xyz[:, :2].copy()
     faces = mesh.quads
@@ -232,7 +244,7 @@ def grade(mesh, max_cells, *, narrow_grass_disk=False):
                 break
             if not disk and bad.sum() > 256:
                 raise ValueError('Local grading exceeds the sparse defect budget')
-            iterations = _adjust(xy, faces, fixed, bad, rings, target_sine)
+            iterations = yield from _adjust(xy, faces, fixed, bad, rings, target_sine)
             attempts.append(dict(rings=rings, failed_cells=int(bad.sum()), iterations=iterations))
         stored = publication_coordinates(xy, 1., physical=True)
         marked = np.flatnonzero(_bad(xy, faces, sine=minimum_sine) | _bad(stored, faces, sine=minimum_sine))

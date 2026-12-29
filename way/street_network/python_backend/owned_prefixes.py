@@ -23,13 +23,15 @@ def candidates(network):
     """Bounded topology candidates; activation still requires a failed join."""
     from .profiles import memberships
     bundled=memberships(network)
+    # Network.section_index constructs a fresh dictionary on each access.
+    sections=network.section_index
     physical={end:j.key for j in network.intersections if len(j.ends)>2 for end in j.ends}
     result={}
     for seam in (*network.connections,*network.intersections):
         if len(seam.ends)!=2:continue
         for inner,outer in (seam.ends,seam.ends[::-1]):
-            prefix=network.section_index[inner.section_id]
-            external=network.section_index[outer.section_id]
+            prefix=sections[inner.section_id]
+            external=sections[outer.section_id]
             start=End(prefix.id,1-inner.end)
             if (start not in physical or prefix.id in bundled
                     or prefix.interpolation!=3 or external.interpolation!=3

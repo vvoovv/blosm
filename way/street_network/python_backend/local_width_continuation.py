@@ -67,7 +67,7 @@ def _continuous_separator_crest(context, first, second):
                for before, after in zip(member.path, member.path[1:]))
 
 
-def fit_steps(context, site, layout, failing_section, certify, *, corner_index=None, extrapolated=False):
+def fit_steps(context, site, layout, failing_section, certify, *, corner_index=None, extrapolated=False, certify_steps=None):
     tolerance = context.network.settings.curve_tolerance
     attempts = 0
     for i, corner in enumerate(layout.corners):
@@ -119,7 +119,11 @@ def fit_steps(context, site, layout, failing_section, certify, *, corner_index=N
             corners = list(layout.corners)
             corners[i] = trial_corner
             try:
-                candidate, proof = certify(context, site, replace(layout, corners=tuple(corners), boundaries=tuple(boundaries)))
+                trial_layout = replace(layout, corners=tuple(corners), boundaries=tuple(boundaries))
+                if certify_steps is None:
+                    candidate, proof = certify(context, site, trial_layout)
+                else:
+                    candidate, proof = yield from certify_steps(context, site, trial_layout)
             except SourceStripContainmentError:
                 continue
             return candidate, proof, dict(policy='LOCAL_SOURCE_BANK_WIDTH_CONTINUATION', corner=i,
@@ -134,7 +138,7 @@ def fit_with_wider_approach_lead(context, site, layout, failing_section, certify
     return drain_steps(wider_approach_steps(context, site, layout, failing_section, certify))
 
 
-def wider_approach_steps(context, site, layout, failing_section, certify):
+def wider_approach_steps(context, site, layout, failing_section, certify, *, certify_steps=None):
     """Give a width transition room on its wider approach after fixed mouths fail."""
     settings = context.network.settings
     incident = {end for node in (*context.network.connections, *context.network.intersections)
@@ -168,7 +172,7 @@ def wider_approach_steps(context, site, layout, failing_section, certify):
             for token, value in arm.path.trims(station).items():
                 mouths[token] = Mouth(float(value), 2*layout.radial)
             trial = replace(layout, boundaries=tuple(curves), mouths=mouths, outward_stations=tuple(stations))
-            result = yield from fit_steps(context, site, trial, failing_section, certify, corner_index=index)
+            result = yield from fit_steps(context, site, trial, failing_section, certify, corner_index=index, certify_steps=certify_steps)
             if result is not None:
                 candidate, proof, record = result
                 record.update(original_mouth_planes_preserved=False, advanced_section=arm.source.id,

@@ -1,13 +1,63 @@
 """Bounded visibility cuts for an indented simple boundary, without triangles."""
 import math
 import numpy as np
+from .updates import drain_steps
 from .mesh import cross
 from .quad_charts import visibility_center
-from .regions import _classify, signed_area
+from .regions import _classify, _exhaustive_edges, signed_area
 
 
 class VisibilityCutFamilyError(ValueError):
     """The bounded existing-vertex cut family found no compatible option."""
+
+
+def _empty_kernel(polygon):
+    """Only reject if a subset of outward-relaxed planes excludes the box.
+
+    Every surviving vertex suggests its worst offending half-plane. Using
+    fewer constraints enlarges the feasible region. A nonempty or uncertain
+    result still needs the ordered reference clips for the actual score.
+    """
+    if not 44 <= len(polygon) <= 8192 or polygon.dtype != np.float64:
+        return False
+    x, y = (polygon - polygon[0]).T
+    dx, dy = np.roll(x, -1) - x, np.roll(y, -1) - y
+    lengths = np.hypot(dx, dy)
+    if lengths.min() <= 1.e-10 or not np.isfinite(lengths).all():
+        return False
+    nx, ny = -dy / lengths, dx / lengths
+    left, right = float(x.min()), float(x.max())
+    bottom, top = float(y.min()), float(y.max())
+    slack = 3.e-9 + 5.e-13 * max(right - left, top - bottom)
+    bounds = nx*x + ny*y - slack
+    hull = [(left, bottom), (right, bottom), (right, top), (left, top)]
+    for _ in range(10):
+        if len(hull) < 3 or len(hull) > 72 or len(hull)*len(polygon) > 65536:
+            return False
+        vertices = np.asarray(hull)
+        distance = vertices[:, :1]*nx + vertices[:, 1:]*ny - bounds
+        worst = distance.argmin(axis=1)
+        active = worst[distance[np.arange(len(hull)), worst] < -slack]
+        if not len(active):
+            return False
+        for i in dict.fromkeys(active):
+            u, v, b = float(nx[i]), float(ny[i]), float(bounds[i])
+            previous = hull[-1]
+            d = u*previous[0] + v*previous[1] - b
+            clipped = []
+            for point in hull:
+                e = u*point[0] + v*point[1] - b
+                if (d >= 0.) != (e >= 0.):
+                    fraction = d / (d - e)
+                    clipped.append((previous[0] + fraction*(point[0] - previous[0]),
+                                    previous[1] + fraction*(point[1] - previous[1])))
+                if e >= 0.:
+                    clipped.append(point)
+                previous, d = point, e
+            if not clipped:
+                return True
+            hull = clipped
+    return False
 
 
 class VisibilitySplitter:
@@ -41,6 +91,43 @@ class VisibilitySplitter:
         hit, boundary = _classify(np.array(((a + b) * .5,)), polygon, self.epsilon * .1)
         return bool(hit[0] and boundary[0] < 0)
 
+    def _visible_row(self, polygon, edge, i, candidates, budget):
+        """Bound temporary chord/edge pairs and keep scalar collinear tests."""
+        n, eps = len(polygon), self.epsilon
+        if type(self) is not VisibilitySplitter or n > 8192 or budget < 3 or polygon.dtype != np.float64:
+            return None
+        ends = [int(j) for j in candidates if min((int(j)-i) % n, (i-int(j)) % n) >= 3][:budget]
+        if len(ends) < 3:
+            return None
+        visible = set()
+        lengths = np.linalg.norm(edge, axis=1)
+        a = polygon[i]
+        offset = polygon - a
+        numerator = cross(offset, edge)
+        block = min(48, 32768 // n)
+        for start in range(0, len(ends), block):
+            ids = np.asarray(ends[start:start+block])
+            d = polygon[ids] - a
+            length = np.fromiter((np.linalg.norm(v) for v in d), float, len(d))[:, None]
+            det = cross(d[:, None], edge)
+            valid = abs(det) > 1.e-12 * length * lengths
+            t = np.divide(numerator, det, out=np.zeros_like(det), where=valid)
+            other = cross(offset, d[:, None])
+            u = np.divide(other, det, out=np.zeros_like(det), where=valid)
+            internal = (t * length > eps) & ((1. - t) * length > eps)
+            hit = internal & valid & (u * lengths >= -eps) & ((1. - u) * lengths >= -eps)
+            clear = ~np.any(hit, axis=1) & (length[:, 0] > eps)
+            collinear = np.any(~valid & (abs(other) <= eps * length), axis=1)
+            for j in ids[clear & collinear]:
+                if self.visible(polygon, i, int(j)):
+                    visible.add(int(j))
+            at = ids[clear & ~collinear]
+            if len(at):
+                inside, near = _exhaustive_edges((a + polygon[at]) * .5, polygon,
+                                                 np.roll(polygon, -1, axis=0), eps * .1)
+                visible.update(at[inside & (near < 0)].tolist())
+        return visible
+
     @staticmethod
     def cut_angle(polygon, first, last):
         angles = []
@@ -53,6 +140,9 @@ class VisibilitySplitter:
         return min(angles)
 
     def split(self, boundary, *, preferred=(), endpoints=None, semantic_endpoints=()):
+        return drain_steps(self.split_steps(boundary, preferred=preferred, endpoints=endpoints, semantic_endpoints=semantic_endpoints))
+
+    def split_steps(self, boundary, *, preferred=(), endpoints=None, semantic_endpoints=()):
         """Return noncrossing diagonals between existing boundary vertices.
 
         A cut separates complete polygonal blocks. Stop as soon as each block
@@ -87,6 +177,7 @@ class VisibilitySplitter:
         pending = [tuple(range(len(boundary)))]
         cuts, attempts = [], 0
         while pending:
+            yield None
             indices = pending.pop()
             if kernel(indices) is not None:
                 continue
@@ -111,6 +202,7 @@ class VisibilitySplitter:
             area = signed_area(polygon)
             for i in starts:
                 candidates = sorted(ends, key=lambda j: (np.linalg.norm(polygon[i] - polygon[j]), int(j)))
+                visible = self._visible_row(polygon, edge, int(i), candidates, self.max_candidates - attempts)
                 for j in candidates:
                     # Retain real blocks on both sides, avoiding a succession
                     # of tiny ears beside a densely sampled curved boundary.
@@ -120,7 +212,7 @@ class VisibilitySplitter:
                     attempts += 1
                     if attempts > self.max_candidates:
                         break
-                    if not self.visible(polygon, int(i), int(j)):
+                    if not (self.visible(polygon, int(i), int(j)) if visible is None else int(j) in visible):
                         continue
                     angle = self.cut_angle(polygon, int(i), int(j))
                     if angle < math.radians(5.):
@@ -130,8 +222,28 @@ class VisibilitySplitter:
                     a, b = signed_area(boundary[list(first)]), signed_area(boundary[list(second)])
                     if min(a, b) <= self.epsilon ** 2:
                         continue
-                    ka, kb = kernel(first), kernel(second)
                     chord = float(np.linalg.norm(polygon[i] - polygon[j]))
+                    # Check the larger side first. Once either side is empty,
+                    # a partial cut can only win on area and chord length.
+                    # Skip its opposite kernel if it cannot improve the best
+                    # partial cut. All fully scored cuts use original centres.
+                    left, right = (first, second) if len(first) >= len(second) else (second, first)
+                    for side in (left, right):
+                        yield None
+                        if side not in cache and len(side) >= 44 and _empty_kernel(boundary[list(side)]):
+                            cache[side] = None
+                        if side in cache and cache[side] is None:
+                            break
+                    else:
+                        side = None
+                    if side is not None:
+                        remaining = b if side is first else a
+                        upper = remaining / area - .01 * chord / math.sqrt(area)
+                        if best is not None or (partial is not None and upper <= partial[0]):
+                            continue
+                    ka = kernel(first)
+                    yield None
+                    kb = kernel(second)
                     if ka is not None and kb is not None:
                         score = (min(ka, kb) / math.sqrt(area) + .25 * math.sin(min(math.pi * .5, angle))
                                  + .2 * min(a, b) / area - .01 * chord / math.sqrt(area))

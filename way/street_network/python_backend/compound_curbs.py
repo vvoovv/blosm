@@ -142,17 +142,24 @@ class CompositeCurb:
 
 def _local_corners(planner, chain):
     from .corner_radii import CornerRadiusPolicy,CornerContactError
-    by_end = {End(a.source.id, a.end): (key, a) for key, layout in planner.layouts.items()
-              for a in layout.approaches}
+    incidents = planner.topology.incidents
+    approaches = {}
     result = []
     for first, last in chain:
-        key, a = by_end[first]
-        other, b = by_end[last]
-        if key != other:
+        key = incidents.get(first)
+        if key is None or key != incidents.get(last):
             raise ValueError('Retained local curb pair lacks one original junction')
+        if key not in approaches:
+            layout = planner.layouts[key]
+            if not hasattr(layout, 'approaches'):
+                raise ValueError('Retained local curb requires the original approach geometry')
+            approaches[key] = {End(a.source.id, a.end): a for a in layout.approaches}
+        if first not in approaches[key] or last not in approaches[key]:
+            raise ValueError('Retained local curb lacks its declared approach geometry')
+        a, b = approaches[key][first], approaches[key][last]
         radius, mode = planner.sites[key].corner_radius(first)
         try:
-            corner = CornerRadiusPolicy.solve(a, b, radius, mode,
+            corner = yield from CornerRadiusPolicy.solve_steps(a, b, radius, mode,
                 math.radians(planner.context.network.settings.continuation_angle_degrees))
         except CornerContactError as failure:
             raise RetainedCornerContactError(key,first,last,radius,mode,failure) from failure
@@ -205,6 +212,11 @@ def _composite(corner, local, mouths):
 
 
 def retained_layout(planner, specification, approaches, chains, *, retain_all=False):
+    from .updates import drain_steps
+    return drain_steps(retained_layout_steps(planner, specification, approaches, chains, retain_all=retain_all))
+
+
+def retained_layout_steps(planner, specification, approaches, chains, *, retain_all=False, fitted_caps=None):
     """Retry displaced circles using their original exposed curb walk.
 
     A finite displaced circle can still cut a returning original source road.
@@ -227,7 +239,7 @@ def retained_layout(planner, specification, approaches, chains, *, retain_all=Fa
         retain=retain_all and len(chain)>1
         if not retain:
             try:
-                corner = CornerRadiusPolicy.solve(a, b, radius, mode,
+                corner = yield from CornerRadiusPolicy.solve_steps(a, b, radius, mode,
                     math.radians(settings.continuation_angle_degrees), displaced=True,
                     median_cap=(first, last) in specification.median_pairs)
             except CornerContactError as original:
@@ -235,7 +247,9 @@ def retained_layout(planner, specification, approaches, chains, *, retain_all=Fa
                     raise CornerConstructionError(str(original), specification, (a, b)) from original
                 retain=True
         if retain:
-            local = _local_corners(planner, chain)
+            local = (fitted_caps or {}).get((first, last))
+            if local is None:
+                local = yield from _local_corners(planner, chain)
             # The proxy is explicitly noncircular. Consumers that need one
             # real fillet must inspect component_corners or reject this case.
             corner = Corner(a, b, (local[0].stations[0], local[-1].stations[1]),

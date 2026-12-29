@@ -26,14 +26,8 @@ class LongitudinalCuts(BoundaryOwnershipCuts):
 
     @staticmethod
     def eligible(group, spacing):
-        if len(group.loops) != 1 or group.loops[0].hole:
-            return False
-        points = np.asarray(group.loops[0].xy, dtype=float)
-        local = points-points.mean(axis=0)
-        _, vectors = np.linalg.eigh(local.T @ local)
-        extents = np.ptp(local @ vectors, axis=0)
-        width, length = map(float, extents)
-        return width > 1e-7 and length >= max(6.*width, 8.*spacing)
+        from .partition import longitudinal_eligible
+        return longitudinal_eligible(group, spacing)
 
     @staticmethod
     def reference(edge, fraction, count):

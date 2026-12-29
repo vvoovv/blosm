@@ -1,4 +1,5 @@
 """Ordered separator islands joined by shared crown ridges, with direct quads."""
+from .updates import drain_steps
 import copy
 import numpy as np
 from .bundle_axis import _simplify
@@ -82,33 +83,39 @@ class MultiIslandSurfaceBuilder(AngularSurfaceBuilder):
         self.extended_grading = True
 
     def _direct_single(self, frame, field, outer, seam, name, *, grass=False):
+        return drain_steps(self._direct_single_steps(frame, field, outer, seam, name, grass=grass))
+
+    def _direct_single_steps(self, frame, field, outer, seam, name, *, grass=False):
         if not grass and name.endswith('/body'):
             try:
-                mesh, keys, report = AngularRoadTiles(self, frame, field).build(outer, seam, name)
+                mesh, keys, report = yield from AngularRoadTiles(self, frame, field).build_steps(outer, seam, name)
                 report['selection'] = 'local charts for multiple-island body'
                 return mesh, keys, report
             except ValueError as error:
                 local_failure = str(error)
                 cut_too_dense = isinstance(error, CutTooDense)
             try:
-                mesh, keys, report = self._mapped_single(frame, field, outer, seam, name)
+                mesh, keys, report = yield from self._mapped_single_steps(frame, field, outer, seam, name)
             except ValueError as mapped_failure:
                 from .body_chart_recovery import FixedRimBodyRecovery
                 try:
-                    mesh, keys, report = FixedRimBodyRecovery(self,frame,field).build(outer,seam,name)
+                    mesh, keys, report = yield from FixedRimBodyRecovery(self,frame,field).build_steps(outer,seam,name)
                 except ValueError as recovery_failure:
                     if not cut_too_dense:
                         raise ValueError(str(mapped_failure)+'; fixed-rim body: '+str(recovery_failure)) from recovery_failure
-                    mesh, keys, report = AngularRoadTiles(self, frame, field).build(outer, seam, name, fit_cuts=True)
+                    mesh, keys, report = yield from AngularRoadTiles(self, frame, field).build_steps(outer, seam, name, fit_cuts=True)
                     report['fixed_rim_failure'] = str(recovery_failure)
                 report['four_side_body_failure'] = str(mapped_failure)
             report['local_body_failure'] = local_failure
             return mesh, keys, report
-        return self._mapped_single(frame, field, outer, seam, name, grass=grass)
+        return (yield from self._mapped_single_steps(frame, field, outer, seam, name, grass=grass))
 
     def _mapped_single(self, frame, field, outer, seam, name, *, grass=False):
+        return drain_steps(self._mapped_single_steps(frame, field, outer, seam, name, grass=grass))
+
+    def _mapped_single_steps(self, frame, field, outer, seam, name, *, grass=False):
         try:
-            return super()._mapped_single(frame, field, outer, seam, name, grass=grass)
+            return (yield from super()._mapped_single_steps(frame, field, outer, seam, name, grass=grass))
         except ValueError as original:
             local = '/body/local ' in name
             if (grass or not (name.endswith(('/head', '/tail')) or local)
@@ -116,6 +123,6 @@ class MultiIslandSurfaceBuilder(AngularSurfaceBuilder):
                 raise
             failure = str(original)
         from .bundle_angular_caps import LayeredAngularPatch
-        mesh, keys, report = LayeredAngularPatch(self, frame, field).build(outer, seam, name)
+        mesh, keys, report = yield from LayeredAngularPatch(self, frame, field).build_steps(outer, seam, name)
         report['four_side_failure'] = failure
         return mesh, keys, report

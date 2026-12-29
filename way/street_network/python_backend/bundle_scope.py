@@ -161,6 +161,74 @@ def _split_ground_scopes(identity, members, sections, excluded_grade):
     return tuple(result)
 
 
+def aligned_network(network):
+    """Derive consistent traversal only for unambiguous crossed terminal pairs."""
+    from dataclasses import replace
+    import numpy as np
+    from .bundle_ends import member_ends
+    from .model import End
+
+    if not network.bundles:
+        return network, ()
+    sections = network.section_index
+    sites = {e: j for j in network.intersections for e in j.ends}
+    owned = {sid for b in network.bundles for sid in b.sections}
+    changes = []
+
+    def links(a, b):
+        return [e.section_id for e in a.ends if End(e.section_id, 1-e.end) in b.ends]
+
+    def point(e):
+        return np.asarray(sections[e.section_id].points[-e.end][:2])
+
+    def clipped(sid):
+        return sections[sid].selection_ends or sections[sid].scope_ends
+
+    def align(bundle):
+        if (len(bundle.members) != 2 or bundle.source_bundle_id is not None
+                or bundle.interior_section_ids or not all(m.complete for m in bundle.members)
+                or any(clipped(sid) for sid in bundle.sections)):
+            return bundle
+        ends = tuple(member_ends(m) for m in bundle.members)
+        first, second = (point(t)-point(h) for h,t in ends)
+        if first @ second >= 0:
+            return bundle
+        terminals = [sites.get(e) for pair in ends for e in pair]
+        if None in terminals or len({j.key for j in terminals}) != 4:
+            return bundle
+        a, b, c, d = terminals
+        if links(a,c) or links(b,d):
+            return bundle
+        roads = links(a,d), links(b,c)
+        if any(len(row) != 1 for row in roads):
+            return bundle
+        ids = tuple(row[0] for row in roads)
+        if ids[0] == ids[1] or any(sid in owned or clipped(sid) for sid in ids):
+            return bundle
+        longest = max(np.linalg.norm(np.diff(np.asarray(sections[sid].points)[:, :2], axis=0),
+                                     axis=1).sum() for sid in ids)
+        choices = []
+        for index, member in enumerate(bundle.members):
+            members = list(bundle.members)
+            path = tuple(replace(t, forward=not t.forward) for t in reversed(member.path))
+            members[index] = replace(member, path=path)
+            try:
+                proof = _common_fibres(members[0].path, members[1].path, sections)
+            except ValueError:
+                return bundle  # Discontinuous controls belong to the normal validation path.
+            if proof and proof['overlap_length'] > longest:
+                choices.append((tuple(members), index))
+        if len(choices) != 1:
+            return bundle
+        members, index = choices[0]
+        changes.append(dict(bundle=bundle.id, crossroads=ids,
+                            reversed_sections=tuple(t.section_id for t in members[index].path)))
+        return replace(bundle, members=members)
+
+    bundles = tuple(map(align, network.bundles))
+    return (replace(network, bundles=bundles) if changes else network), tuple(changes)
+
+
 def _common_fibres(first, second, sections):
     """Positive finite axial overlap and strict authored lateral order.
 

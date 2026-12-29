@@ -82,7 +82,8 @@ class TerrainTests(unittest.TestCase):
         network=self.network();update=PythonMeshBackend(network.settings).prepare(network)
         road=update.products[model.Key('road',1)]
         xyz=road.mesh.xyz.copy();xyz[:,1]+=12.;xyz[:,2]+=.15
-        stations=np.repeat(road.metadata['terrain_stations'],road.metadata['transverse_intervals']+1)
+        from tested_python_streets.road_layout import row_layout
+        stations=row_layout(road.metadata['terrain_stations'],road.metadata)[0]
         update.products[model.Key('sidewalk',1)]=Part(network.sections[0].key,Mesh(xyz,road.mesh.quads),
             dict(terrain_corridor=dict(section_id=1,stations=stations.tolist(),clearance=.01)))
         refs,comps,_=prepare(network,update.products,PlacementSettings())

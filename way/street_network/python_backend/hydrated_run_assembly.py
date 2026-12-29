@@ -3,6 +3,7 @@
 Physical owners and approach indices pair leaves. Original member terminals
 identify separated caps. Coordinate proximity never establishes a connection.
 """
+from .updates import drain_steps
 from types import SimpleNamespace
 from collections.abc import Mapping
 import numpy as np
@@ -20,7 +21,7 @@ from .paired_source_sampling import verify_shared_source_phase
 from .prepared_merged_profiles import PreparedMergedMouth
 from .source_mouths import source_mouths
 from .surface_query import QuadHeightField
-from .validation import validate_overlaps
+from .validation import validate_overlaps_steps
 
 
 def interval_inventory(spans_by_role):
@@ -93,6 +94,9 @@ def _token(context, bundle, span, role, end):
 
 
 def _claims(context, bundle, spans_by_role, paired_owners):
+    return drain_steps(_claims_steps(context, bundle, spans_by_role, paired_owners))
+
+def _claims_steps(context, bundle, spans_by_role, paired_owners):
     membership = {visit.section_id: (role, visit.forward) for role, member in enumerate(bundle.members)
                   for visit in member.path}
     claims = []
@@ -102,6 +106,7 @@ def _claims(context, bundle, spans_by_role, paired_owners):
         false = {}
         for index, (approach, station) in enumerate(zip(layout.approaches, layout.outward_stations)):
             if not hasattr(approach, 'source_mouths'): continue
+            yield None
             aliases = source_mouths(approach, station)
             relevant = [alias for alias in aliases if alias.endpoint.section_id in membership]
             if not relevant: continue
@@ -113,6 +118,7 @@ def _claims(context, bundle, spans_by_role, paired_owners):
                 raise ValueError('Owned source claim needs both original roles of this paired Bundle')
             if {membership[alias.endpoint.section_id][0] for alias in relevant} != {0, 1}:
                 raise ValueError('A paired physical claim changed its original lateral roles')
+            yield None
             PreparedMergedMouth.from_product(product, index)  # Full accepted physical rim is required.
             for alias in aliases:
                 sid = alias.endpoint.section_id
@@ -145,6 +151,7 @@ def _claims(context, bundle, spans_by_role, paired_owners):
                 claims.append((role, sid, membership[sid][1], claim['first'], claim['last'],
                                claim['owner'], claim['proof']))
             for endpoint in (span.head, span.tail):
+                yield None
                 if endpoint.prepared_mouth is not None: continue
                 sid, end = endpoint.endpoint.section_id, endpoint.endpoint.end
                 port = endpoint.port
@@ -213,6 +220,10 @@ class HydratedRunAssembly:
 
     def build(self, context, bundle, spans_by_role, *, frame, namespace, expected_intervals,
               scope_intervals=None):
+        return drain_steps(self.build_steps(context, bundle, spans_by_role, frame=frame, namespace=namespace, expected_intervals=expected_intervals, scope_intervals=scope_intervals))
+
+    def build_steps(self, context, bundle, spans_by_role, *, frame, namespace, expected_intervals,
+              scope_intervals=None):
         try: hash(namespace)
         except TypeError: raise ValueError('Hydrated run assembly needs a stable hashable namespace')
         if context.network.settings.exaggeration != 1.:
@@ -249,19 +260,20 @@ class HydratedRunAssembly:
         physical_owners = paired_owners | {end.owner for own in spans_by_role for span in own
                                            for end in (span.head, span.tail) if end.prepared_mouth is None}
         phase = verify_shared_source_phase(tuple({id(m.approach): m.approach for m in mouths.values()}.values()))
-        claims = _claims(context, bundle, spans_by_role, paired_owners)
+        claims = yield from _claims_steps(context, bundle, spans_by_role, paired_owners)
         scope = _scope_audit(context, bundle, observed, claims, scope_intervals)
         paving, grassy = Assembler(), Assembler()
         reports, pieces, total = [], [], 0
         limit = self.max_cells*context.network.settings.resolution
         for number, tokens in enumerate(indexed[0]):
+            yield None
             spans = tuple(indexed[role][tokens] for role in (0, 1))
             name = (namespace, 'source piece', number)
             merged = [i for i, token in enumerate(tokens) if token[0] == 'MERGED']
             if len(merged) == 2:
                 piece = PairedSourceBodyPiece()
                 selected = tuple(mouths[token] for token in tokens)
-                pavement, grass, report = piece.build(context, bundle, spans, selected, frame=frame, namespace=name)
+                pavement, grass, report = yield from piece.build_steps(context, bundle, spans, selected, frame=frame, namespace=name)
                 keys = list(piece.pavement_keys)
                 fronts = {end: piece.front_ids[end] for end in (0, 1)}
             elif len(merged) == 1:
@@ -271,10 +283,10 @@ class HydratedRunAssembly:
                 target = SimpleNamespace(frame=frame, field=field, source_sections=ids,
                                          source_visits=tuple(span.visits for span in spans), entrance=mouth.approach)
                 bridge = MergedProfileBridge()
-                connector, connector_report = bridge.build(context, mouth.approach, mouth.station, mouth.xyz,
+                connector, connector_report = yield from bridge.build_steps(context, mouth.approach, mouth.station, mouth.xyz,
                                                            target_inventory=target)
                 piece = HydratedExternalRunWithCap()
-                pavement, grass, report = piece.build(context, bundle, spans, mouth, bridge.body_cut,
+                pavement, grass, report = yield from piece.build_steps(context, bundle, spans, mouth, bridge.body_cut,
                                                        frame=frame, namespace=name)
                 joined = Assembler()
                 connector_keys = [(name, 'merged connector', i) for i in range(len(connector.xyz))]
@@ -321,7 +333,7 @@ class HydratedRunAssembly:
                 if abs(product.field.datum-first.datum) > 1e-8:
                     raise ValueError('Owned paired junction queries need the original common source datum')
                 ceiling = max(ceiling, product.field.ceiling)
-        overlap = validate_overlaps(payloads, cell_size=2.)
+        overlap = yield from validate_overlaps_steps(payloads, cell_size=2.)
         self.pavement_keys = [None]*len(pavement.xyz)
         for key, at in paving.lookup.items(): self.pavement_keys[at] = key
         self.grass_keys = [None]*len(grass.xyz) if grass is not None else []

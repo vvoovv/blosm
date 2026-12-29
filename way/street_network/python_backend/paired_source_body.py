@@ -4,6 +4,7 @@ This consumer has no candidate discovery hook. Callers supply the two actual
 completed junction mouths, aligned hydrated source spans and a separately
 certified run frame. Junction pavement is never constructed here.
 """
+from .updates import drain_steps
 from types import SimpleNamespace
 import numpy as np
 from .bundle_angular_curves import AngularCrown
@@ -15,8 +16,8 @@ from .mesh import Assembler,Mesh
 from .model import End,Key
 from .ownership import CompoundProduct,surface_key
 from .prepared_merged_profiles import PreparedMergedMouth
-from .source_mesh_containment import certify_mesh
-from .validation import validate_overlaps
+from .source_mesh_containment import certify_mesh_steps
+from .validation import validate_overlaps_steps
 
 
 class PairedSourceBodyPiece:
@@ -101,6 +102,9 @@ class PairedSourceBodyPiece:
                     raise ValueError('A paired source interval does not end at its actual prepared mouth')
 
     def build(self,context,bundle,spans,mouths,*,frame,namespace):
+        return drain_steps(self.build_steps(context, bundle, spans, mouths, frame=frame, namespace=namespace))
+
+    def build_steps(self,context,bundle,spans,mouths,*,frame,namespace):
         if len(bundle.members)!=2 or len(mouths)!=2:
             raise ValueError('A finite paired source body needs two original roles and two complete mouths')
         try:hash(namespace)
@@ -122,14 +126,14 @@ class PairedSourceBodyPiece:
             inventory=SimpleNamespace(frame=frame,field=field,source_sections=sections,
                 source_visits=visits,entrance=mouth.approach)
             bridge=MergedProfileBridge()
-            mesh,report=bridge.build(context,mouth.approach,mouth.station,mouth.xyz,target_inventory=inventory)
+            mesh,report=yield from bridge.build_steps(context,mouth.approach,mouth.station,mouth.xyz,target_inventory=inventory)
             halves=mouth.split_body_cut(bridge.body_cut,crest_column=report.get('shared_crest_column'))
             for role,points in enumerate(halves):cuts[role,end]=points
             bridges.append((bridge,mesh));reports.append(report)
         body=self.make_body()
         paths=tuple(context[Key('path',sid)] for sid in sections)
         approach=SimpleNamespace(frame_chart=frame,field=field,paths=paths,sign=1.)
-        pavement,grass,body_report=body.build_between(context,bundle,approach,cuts,
+        pavement,grass,body_report=yield from body.build_between_steps(context,bundle,approach,cuts,
             namespace=(namespace,'source body'))
         total=len(pavement.quads)+sum(len(mesh.quads) for bridge,mesh in bridges)+(len(grass.quads) if grass is not None else 0)
         limit=self.max_cells*context.network.settings.resolution
@@ -191,13 +195,13 @@ class PairedSourceBodyPiece:
                 minimum_corner_sine_limit=.03 if mesh.material != 'grass' else None,
                 maximum_slope=slopes,longitudinal_bound=along,
                 carriageway_longitudinal_limit=.03 if mesh.material != 'grass' else None,drainage=drainage))
-        containment=certify_mesh(complete,curves,source_error=.1*context.network.settings.curve_tolerance,
+        containment=yield from certify_mesh_steps(complete,curves,source_error=.1*context.network.settings.curve_tolerance,
             mesh_error=.6*context.network.settings.curve_tolerance,
             maximum_error=.7*context.network.settings.curve_tolerance+1e-7,max_cells=limit)
         for product in products:
             payloads[Key('prepared_junction_pavement',product.owner.id)]=product.pavement.mesh
             if product.grass is not None:payloads[Key('prepared_junction_grass',product.owner.id)]=product.grass.mesh
-        overlap=validate_overlaps(payloads,cell_size=2.)
+        overlap=yield from validate_overlaps_steps(payloads,cell_size=2.)
         self.cut_keys=body.cut_keys;self.open_grass_cuts=body.open_grass_cuts
         return complete,grass,dict(construction='finite paired original source piece between actual prepared junctions',
             source_sections=list(sections),source_intervals=[list(span.source_intervals) for span in spans],

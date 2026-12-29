@@ -2,7 +2,7 @@
 from dataclasses import replace
 import numpy as np
 from .model import Key
-from .updates import BuildContext
+from .updates import BuildContext, drain_steps
 from .ownership import PLAN, CompoundProduct, StandaloneProduct, JunctionOwnership, surface_key
 from .bundle_merged_entrances import PairedAngularEntrance
 from .bundle_merged_bridge import MergedProfileBridge
@@ -26,6 +26,9 @@ def required_physical_owners(context, bundle, specification):
 
 
 def physical_context(context, *, required_owners=None):
+    return drain_steps(physical_context_steps(context, required_owners=required_owners))
+
+def physical_context_steps(context, *, required_owners=None):
     """Reuse prepared junctions and their exact physical rims, even at E0.
 
     Released geometry is rebuilt only for explicitly required physical owners,
@@ -46,6 +49,7 @@ def physical_context(context, *, required_owners=None):
         owners.add((plan.owner(site) if plan is not None else None) or site)
     hydrated = []
     for owner in sorted(owners):
+        yield None
         key = surface_key(owner)
         product = products.get(key)
         if isinstance(product, CompoundProduct):
@@ -64,9 +68,8 @@ def physical_context(context, *, required_owners=None):
         if missing:
             if plan is None:
                 raise ValueError('Released junction geometry needs the current source ownership plan')
-            group = plan.by_site.get(owner)
-            product = (CompoundProduct.build(physical, owner, group) if group is not None else
-                       JunctionOwnership.surface(physical, owner))
+            # Use the same source-height policy and retries as the fresh task.
+            product = yield from JunctionOwnership.surface_steps(physical, owner)
             if product is None:
                 raise ValueError('Required physical owner has no normal prepared junction surface')
             products[key] = product
@@ -94,9 +97,17 @@ class MergedBundlePlan:
     transition_owners = ()
     requires_separator_query = True
 
+    @classmethod
+    def create_steps(cls, context, bundle, specification):
+        if getattr(specification, 'source_phase_proof', None) is None:
+            return cls(context, bundle, specification)
+        result = cls.__new__(cls)
+        yield from result._build_hydrated_steps(context, bundle, specification)
+        return result
+
     def __init__(self, context, bundle, specification):
         if getattr(specification,'source_phase_proof',None) is not None:
-            self._build_hydrated(context,bundle,specification)
+            drain_steps(self._build_hydrated_steps(context,bundle,specification))
             return
         physical = physical_context(context, required_owners=required_physical_owners(context,bundle,specification))
         owner = min(specification.crossing.sites)
@@ -155,12 +166,12 @@ class MergedBundlePlan:
         self._pavement = Part(bundle.key, physical_paving, dict(metadata, quality=physical_paving.validate()))
         self._separator = Part(bundle.key, physical_grass, dict(metadata, quality=physical_grass.validate()))
 
-    def _build_hydrated(self,context,bundle,specification):
+    def _build_hydrated_steps(self,context,bundle,specification):
         """Consume jointly prepared source leaves without remeshing junctions."""
         from .hydrated_run_assembly import HydratedRunAssembly,interval_inventory
-        from .merged_run_inventory import inventory_frame,hydrate_evaluation_spans
-        from .validation import validate_overlaps
-        physical=physical_context(context,required_owners=required_physical_owners(context,bundle,specification))
+        from .merged_run_inventory import inventory_frame,hydrate_evaluation_spans_steps
+        from .validation import validate_overlaps_steps
+        physical=yield from physical_context_steps(context,required_owners=required_physical_owners(context,bundle,specification))
         specifications=tuple(getattr(specification,'paired_sources',()))
         self.bundle,self.settings=bundle,context.network.settings
         self.source_ids=tuple(visit.section_id for member in bundle.members for visit in member.path)
@@ -177,10 +188,10 @@ class MergedBundlePlan:
             frame_failures=[]
             for frame,frame_proof in candidate_frames(physical,bundle,approach,specification):
                 try:
-                    spans=hydrate_evaluation_spans(physical,bundle,approach,specifications,frame=frame)
+                    spans=yield from hydrate_evaluation_spans_steps(physical,bundle,approach,specifications,frame=frame)
                     expected=interval_inventory(spans)
                     assembly=HydratedRunAssembly()
-                    pavement,grass,report=assembly.build(physical,bundle,spans,frame=frame,
+                    pavement,grass,report=yield from assembly.build_steps(physical,bundle,spans,frame=frame,
                         namespace=(bundle.key,'hydrated run',number),expected_intervals=expected,scope_intervals=scope)
                 except ValueError as error:
                     frame_failures.append(dict(frame=frame_proof,reason=str(error)))
@@ -215,7 +226,7 @@ class MergedBundlePlan:
                 if part.mesh is None:raise ValueError('Hydrated Bundle query lost an accepted physical junction mesh')
                 query.add(part.mesh.xyz,part.mesh.quads)
                 payloads[Key('owned_bundle_junction_'+material,owner.id)]=part.mesh
-        overlap=validate_overlaps(payloads,cell_size=2.)
+        overlap=yield from validate_overlaps_steps(payloads,cell_size=2.)
         root_owner=(specification.root_owner if hasattr(specification,'root_owner')
                     else min(specification.crossing.sites))
         first=physical[surface_key(root_owner)].field

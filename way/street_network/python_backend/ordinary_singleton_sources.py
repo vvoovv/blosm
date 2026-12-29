@@ -281,17 +281,23 @@ def build_steps(context,site,layout,layouts,junctions,failure):
     planner=DeferredCompoundPlanner(context,junctions,layouts)
     planner.ordinary_singleton_root_bounds=OriginalSingletonRootBounds(site,layout,failure)
     from .local_width_continuation import fit_steps, wider_approach_steps
-    from .ordinary_mouth_clearance import _canonical_candidate, _group, record_width_transition
+    from .ordinary_mouth_clearance import _canonical_candidate, _canonical_candidate_steps, _group, record_width_transition
     fitted = yield from fit_steps(context, site, layout, failure.section_id, _canonical_candidate,
-                                  extrapolated=True)
+                                  extrapolated=True, certify_steps=_canonical_candidate_steps)
     if fitted is None:
         try:
             group=yield from source_cycle_group_steps(planner,(site,),set(),set(),{},set())
         except ExposedPreparationSeam:
             yield
-            fitted = yield from fit_steps(context, site, layout, failure.section_id, _canonical_candidate)
+            fitted = yield from fit_steps(context, site, layout, failure.section_id, _canonical_candidate,
+                                          certify_steps=_canonical_candidate_steps)
             if fitted is None:
-                fitted = yield from wider_approach_steps(context, site, layout, failure.section_id, _canonical_candidate)
+                fitted = yield from wider_approach_steps(context, site, layout, failure.section_id, _canonical_candidate,
+                                          certify_steps=_canonical_candidate_steps)
+            if fitted is None:
+                from .bank_arc_pair import fit_steps as fit_pair_steps
+                fitted = yield from fit_pair_steps(context, site, layout, failure.section_id,
+                                                   _canonical_candidate_steps)
             if fitted is None:
                 raise
     if fitted is not None:

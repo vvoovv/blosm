@@ -151,7 +151,7 @@ class OrdinaryHalfNormalCuts(PhysicalHoleCuts):
         self.scope.validate(context, group)
         return {self.scope.axis}, set()
 
-    def cuts(self, group, context):
+    def cuts_steps(self, group, context):
         self.scope.validate(context, group)
         sources = {s.region.owner: s for s in group.footprints}
         labels = [[rim_label(span, sources) for span in loop.spans] for loop in group.loops]
@@ -159,7 +159,7 @@ class OrdinaryHalfNormalCuts(PhysicalHoleCuts):
         center = points.mean(axis=0)
         _, axes = np.linalg.eigh((points-center).T @ (points-center))
         self.extension_reports, self.endpoint_reuse_reports = [], []
-        return self._cuts(group, context, (), center, axes[:, -1], labels)
+        return (yield from self._cuts_steps(group, context, (), center, axes[:, -1], labels))
 
 
 class OrdinaryHalfNormalChart(SourceCycleEnergyChart):

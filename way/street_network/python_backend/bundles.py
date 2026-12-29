@@ -6,7 +6,7 @@ Intersection incidence selects the rounded caps; spatial proximity cannot
 silently attach a separator to an unrelated road. More complex union branches
 must explicitly replace this branch when pavement interiors overlap.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import numpy as np
 from .intersections import IntersectionProvider
@@ -14,7 +14,7 @@ from .mesh import Mesh, cross
 from .model import End, Key
 from .providers import Part, RoadSampling
 from .profiles import plateau_extension
-from .updates import FeatureProvider, Task
+from .updates import CooperativeBuild, FeatureProvider, Task, drain_steps, numerical_time_slices
 
 
 def _join(*parts):
@@ -202,6 +202,9 @@ class BundleProvider(FeatureProvider):
     source_kinds = frozenset(('bundle',))
 
     def tasks(self, network):
+        from collections import defaultdict
+        from .adjoining_separators import tasks as separator_join_tasks
+        from .shared_traffic_islands import owners as island_owners
         from .ownership import PLAN, SURFACES_READY, has_junctions
         from .transitions import required, product_key
         from .separator_ports import PORTS, SeparatorPortIndex, PHYSICAL_PORT_BINDING_POLICY
@@ -211,6 +214,13 @@ class BundleProvider(FeatureProvider):
             yield Task(PORTS, port_deps, SeparatorPortIndex.build, version=PHYSICAL_PORT_BINDING_POLICY)
         from .bundle_merged_entrances import MergedEntrancePreparation, preparation_key
         merged_candidates = {candidate.id for candidate, crossing, runs in MergedEntrancePreparation.candidates(network)}
+        joins = defaultdict(list)
+        yield from separator_join_tasks(network, joins)
+        islands = island_owners(network)
+        # Compound ownership is resolved after task ordering. Make potential
+        # open handoffs available, then project only local owners into Update.
+        from .scope_medians import scope_roads
+        handoffs = scope_roads(network) if network.bundles else {}
         for bundle in network.bundles:
             from .bundle_regions import continuation_sections
             boundary_sections = set(bundle.sections) | continuation_sections(network, bundle)
@@ -218,7 +228,7 @@ class BundleProvider(FeatureProvider):
                         if any(e.section_id in boundary_sections for e in j.ends)]
             sections = boundary_sections.copy()
             sections.update(e.section_id for j in attached for e in j.ends)
-            from .bundle_axis import plan
+            from .bundle_axis import plan, plan_steps
             from .bundle_ends import mouth_dependencies
             from .bundle_boundaries import dimensional_sites
             members = {t.section_id for m in bundle.members for t in m.path}
@@ -257,8 +267,9 @@ class BundleProvider(FeatureProvider):
             plan_deps = tuple(sorted(local_plan_deps | hydration_deps))
             projected = tuple(sorted(hydration_deps - local_plan_deps))
             yield Task(Key('bundle_plan', bundle.id), plan_deps,
-                lambda context, source=bundle: plan(context, source),
-                version=PHYSICAL_PORT_BINDING_POLICY+'-2-bounded-body-cuts',
+                CooperativeBuild(lambda context, source=bundle: plan(context, source),
+                    lambda context, source=bundle: numerical_time_slices(plan_steps(context, source))),
+                version=PHYSICAL_PORT_BINDING_POLICY+'-4-terminal-grass-slopes',
                 signature=lambda context, source=bundle, dependencies=plan_deps,
                                  hydration=projected, local_sections=tuple(sorted(sections)):
                     self.plan_signature(context, source, dependencies,
@@ -266,14 +277,22 @@ class BundleProvider(FeatureProvider):
             yield Task(Key('bundle_pavement', bundle.id), (Key('bundle_plan', bundle.id),),
                 lambda context, source=bundle: context[Key('bundle_plan', source.id)].pavement(context)
                     if context[Key('bundle_plan', source.id)].mode == 'union' else None)
-            deps = tuple(sorted({bundle.key, PORTS, Key('bundle_plan', bundle.id), *(Key(kind, sid) for sid in sections
+            shared = tuple(joins[bundle.id])
+            island = islands.get(bundle.id)
+            prior = (Key('separator', island),) if island is not None and island != bundle.id else ()
+            deps = tuple(sorted({bundle.key, PORTS, *shared, *prior, Key('bundle_plan', bundle.id), *(Key(kind, sid) for sid in sections
                 for kind in ('path', 'profile', 'road')), *(j.layout_key for j in attached),
                 *(product_key(j.key) for j in attached if required(network, j)),
                 *((PLAN, SURFACES_READY) if has_junctions(network) else ())}))
-            yield Task(Key('separator', bundle.id), deps,
-                lambda context, source=bundle: self.build(context, source),
-                signature=(lambda context, source=bundle, dependencies=deps:
-                    self.signature(context, source, dependencies)))
+            extra = handoffs.keys() - set(deps)
+            yield Task(Key('separator', bundle.id), tuple(sorted((*deps, *extra))),
+                CooperativeBuild(
+                    lambda context, source=bundle, keys=shared, owner=island: self.build(context, source, keys, owner),
+                    lambda context, source=bundle, keys=shared, owner=island:
+                        numerical_time_slices(self.build_steps(context, source, keys, owner))),
+                version='6-open-cap-shared-owner' if island == bundle.id else '6-open-cap-separator',
+                signature=(lambda context, source=bundle, dependencies=deps, added=tuple(sorted(extra)):
+                    self.signature(context, source, dependencies, added, handoffs)))
 
     @staticmethod
     def plan_signature(context, bundle, dependencies, *, hydration_dependencies=(), local_sections=()):
@@ -315,15 +334,31 @@ class BundleProvider(FeatureProvider):
                 mouths, physical)
 
     @staticmethod
-    def signature(context, bundle, dependencies):
+    def signature(context, bundle, dependencies, added=(), handoffs=None):
         from .ownership import PLAN, SURFACES_READY, surface_key
         from .bundle_compounds import compound_owners
         from .bundle_regions import continuation_sections
         from .separator_ports import PORTS
-        sections = set(bundle.sections) | continuation_sections(context.network, bundle)
-        return ([(key.text(), context.digest(key)) for key in dependencies if key not in (PLAN, SURFACES_READY, PORTS)],
-                context[PORTS].signature(sections),
-                [(owner.text(), context.digest(surface_key(owner))) for owner in compound_owners(context, bundle)])
+        continuations = continuation_sections(context.network, bundle)
+        sections = set(bundle.sections) | continuations
+        claims = sorted((other.id, [(m.complete, [(t.section_id, t.forward) for t in m.path])
+                                    for m in other.members], other.interior_section_ids)
+                        for other in context.network.bundles if continuations.intersection(other.sections))
+        owners = compound_owners(context, bundle)
+        if added and PLAN in context.products:
+            plan = context[PLAN]
+            # Include terminal ownership along derived continuations too.
+            local = set(owners)
+            for key in dependencies:
+                if key.kind == 'road':
+                    local.update(Key.parse(span['owner'])
+                                 for span in context[key].metadata.get('compound_spans', ()))
+            dependencies = (*dependencies, *(key for key in added if plan.owner(handoffs[key]) in local))
+        signature = ([(key.text(), context.digest(key)) for key in dependencies
+                      if key not in (PLAN, SURFACES_READY, PORTS)],
+                     context[PORTS].signature(sections),
+                     [(owner.text(), context.digest(surface_key(owner))) for owner in owners])
+        return (*signature, claims) if claims else signature
 
     @staticmethod
     def cap(context, first, second, end, rim_coordinates=None, rim_source=None):
@@ -398,12 +433,20 @@ class BundleProvider(FeatureProvider):
         return Cap(a, middle, b, True)
 
     @classmethod
-    def build(cls, context, bundle):
-        plan = context[Key('bundle_plan', bundle.id)]
+    def build(cls, context, bundle, join_keys=(), island_owner=None):
+        return drain_steps(cls.build_steps(context, bundle, join_keys, island_owner))
+
+    @classmethod
+    def build_steps(cls, context, bundle, join_keys=(), island_owner=None):
+        plan_key = Key('bundle_plan', bundle.id)
+        plan = context[plan_key]
         if plan.mode == 'union':
             return plan.separator(context)
+        if getattr(plan, '_finite_free_query', None) is not None:
+            context.products[plan_key] = replace(plan, _finite_free_query=None, _finite_free_physical=None)
         if len(bundle.members) != 2 or not all(m.complete for m in bundle.members):
             raise ValueError('Separated Bundle branch requires two complete ordered members')
+        shared_caps = {ends: cap for key in join_keys for ends, cap in context[key].items()}
         from .bundle_regions import interior_crossings
         interior_crossings(context.network, bundle)
         from .bundle_compounds import (CompoundBundleBuilder, compound_owners, has_internal_junction,
@@ -411,7 +454,9 @@ class BundleProvider(FeatureProvider):
         if has_consumed_sections(context, bundle) or compound_owners(context, bundle) or has_internal_junction(context.network, bundle):
             from .bundle_compounds import UnequalBundleVisibilityError
             try:
-                return CompoundBundleBuilder.build(context, bundle)
+                if shared_caps:
+                    return (yield from CompoundBundleBuilder.build_steps(context, bundle, shared_caps=shared_caps))
+                return (yield from CompoundBundleBuilder.build_steps(context, bundle))
             except UnequalBundleVisibilityError as previous:
                 from .wholly_owned_bundle import WhollyOwnedBundleSeparator,WhollyOwnedBundleUnavailable
                 try:
@@ -423,12 +468,71 @@ class BundleProvider(FeatureProvider):
         profiles = [context[Key('profile', t.section_id)] for m in bundle.members for t in m.path]
         if any(abs(p.datum - profiles[0].datum) > 1e-7 for p in profiles):
             raise ValueError('Bundle members require a common minimum height')
-        caps = [cls.cap(context, *members, end) for end in (0, 1)]
-        return cls.region(context, bundle, members, caps, proof_checks)
+        caps = [shared_caps.get(tuple(m.ends[end] for m in members)) or cls.cap(context, *members, end)
+                for end in (0, 1)]
+        if island_owner is None or shared_caps:
+            return (yield from cls.region_steps(context, bundle, members, caps, proof_checks))
+        from .shared_traffic_islands import boundary_claim, covers_boundary
+        claim = boundary_claim(context, bundle, members, caps)
+        if claim is None:
+            return (yield from cls.region_steps(context, bundle, members, caps, proof_checks))
+        boundary, level, signature = claim
+        if island_owner != bundle.id:
+            owner = context[Key('separator', island_owner)]
+            if owner is not None and owner.metadata.get('shared_island_boundary') == signature:
+                return None  # The complete grass disk already has a scene owner.
+        part = (yield from cls.region_steps(context, bundle, members, caps, proof_checks))
+        if island_owner == bundle.id and covers_boundary(part.mesh, boundary, level):
+            part.metadata['shared_island_boundary'] = signature
+        return part
 
     @staticmethod
-    def region(context, bundle, members, caps, proof_checks, *, correct_positive=False):
+    def region(context, bundle, members, caps, proof_checks, *, correct_positive=False, compound=False):
+        return drain_steps(BundleProvider.region_steps(context, bundle, members, caps, proof_checks,
+                                                     correct_positive=correct_positive, compound=compound))
+
+    @staticmethod
+    def region_steps(context, bundle, members, caps, proof_checks, *, correct_positive=False, compound=False):
+        from .scope_medians import ScopeCap, build_steps
+        if any(isinstance(cap, ScopeCap) for cap in caps):
+            return (yield from build_steps(context, bundle, members, caps, proof_checks))
+        from .rounded_medians import rounded_steps, has_large_terminal_jump
+        from .separator_surfaces import SeparatorChartUnavailable
+        graded = has_large_terminal_jump(members, caps, context.network.settings.spacing)
+        rounded_error = None
+        if graded:
+            try:
+                result = yield from rounded_steps(context, bundle, members, caps, proof_checks, compound=compound)
+            except ValueError as error:
+                rounded_error = error
+            else:
+                if result is not None:
+                    return result
+        try:
+            return (yield from BundleProvider._region_steps(context, bundle, members, caps, proof_checks,
+                                          correct_positive=correct_positive))
+        except SeparatorChartUnavailable:
+            from .separator_panels import build_plateau
+            if not graded:
+                result = yield from rounded_steps(context, bundle, members, caps, proof_checks, compound=compound)
+                if result is not None:
+                    return result
+            result = build_plateau(context, bundle, members, caps, proof_checks)
+            if result is None:
+                if rounded_error is not None:
+                    raise rounded_error
+                raise
+            return result
+
+    @staticmethod
+    def _region(context, bundle, members, caps, proof_checks, *, correct_positive=False):
+        return drain_steps(BundleProvider._region_steps(context, bundle, members, caps, proof_checks,
+                                                      correct_positive=correct_positive))
+
+    @staticmethod
+    def _region_steps(context, bundle, members, caps, proof_checks, *, correct_positive=False):
         profiles = [context[Key('profile', t.section_id)] for m in bundle.members for t in m.path]
+        open_ends = [i for i, cap in enumerate(caps) if cap is None]
         # A free end shares only its two endpoints with the pavement. The
         # quad disk needs compatible parity across the rim, not matching counts.
         member_intervals = sum(len(member.rim)-1 for member in members)
@@ -466,9 +570,9 @@ class BundleProvider(FeatureProvider):
             from .separator_surfaces import FixedRimSeparator
             left, back, right, front = rims
             loop = _join(left, back, right[::-1], front[::-1])[:-1][::-1]
-            surface = FixedRimSeparator(context.patterns, spacing=context.network.settings.spacing).build(
+            surface = (yield from FixedRimSeparator(context.patterns, spacing=context.network.settings.spacing).build_steps(
                 loop, datum=profiles[0].datum, height=profiles[0].rise * context.network.settings.exaggeration,
-                exaggeration=context.network.settings.exaggeration)
+                exaggeration=context.network.settings.exaggeration))
             return Part(bundle.key, surface.mesh, dict(surface.metadata,
                 initial_atlas_error=reason, centerline_proof_checks=proof_checks,
                 rim_intervals=tuple(len(r)-1 for r in rims),
@@ -504,48 +608,40 @@ class BundleProvider(FeatureProvider):
             if sum(primitive_counts) % 2 == 0:
                 # A quad disk only needs an even perimeter. Opposite-side
                 # parity is a restriction of the four-sided layout above.
-                return fixed_rim_result((members[0].rim, tail.rim, members[1].rim, head.rim),
-                                        'Opposite sides have incompatible interval parity')
+                return (yield from fixed_rim_result((members[0].rim, tail.rim, members[1].rim, head.rim),
+                                        'Opposite sides have incompatible interval parity'))
             raise ValueError(f'Bundle separator boundary parity needs coordinated curb sampling: '
                              f'members/head/tail={primitive_counts}, total={sum(primitive_counts)}')
+        original_rims = None
         pattern = context.patterns.quad(*counts)
-        # u follows the Bundle; v goes left -> right in the common direction.
-        u, v = pattern.uv.T
-        samples = []
-        for side, rim in enumerate(rims):
-            ids = context.patterns.boundary(pattern, side)
-            parameter = pattern.uv[ids, 0 if side in (0, 2) else 1]
-            query = u if side in (0, 2) else v
-            samples.append(np.column_stack([np.interp(query, parameter, rim[:, c]) for c in range(3)]))
-        L, B, R, F = samples
-        a, b, c, d = front[0], front[-1], back[-1], back[0]
-        bilinear = ((1. - u) * (1. - v))[:, None] * a + ((1. - u) * v)[:, None] * b
-        bilinear += (u * v)[:, None] * c + (u * (1. - v))[:, None] * d
-        xyz = (1. - v[:, None]) * L + v[:, None] * R + (1. - u[:, None]) * F + u[:, None] * B - bilinear
-        for side, rim in enumerate(rims):
-            xyz[context.patterns.boundary(pattern, side)] = rim
-        mesh = Mesh(xyz, pattern.quads[:, ::-1], 'grass')
-        positive_correction = None
         try:
-            quality = mesh.validate()
-            if quality['maximum_edge_ratio'] > 8.:
-                if not correct_positive:
-                    raise ValueError(f"Bundle quad edge ratio {quality['maximum_edge_ratio']:.4g} exceeds 8")
-                from .quality_correction import QuadShapeCorrection
-                planar = mesh.with_positions(np.c_[mesh.xyz[:, :2], np.zeros(len(mesh.xyz))])
-                candidate, details = QuadShapeCorrection(max_cells=50000).improve(planar)
-                candidate.xyz[:, 2] = mesh.xyz[:, 2]
-                measured = candidate.validate()
-                published = Mesh(candidate.xyz.astype(np.float32), candidate.quads, 'grass').validate()
-                if max(measured['maximum_edge_ratio'], published['maximum_edge_ratio']) > 8.:
-                    raise ValueError('Positive Bundle separator correction failed stored grading')
-                # This is a grass construction objective. The unchanged grass
-                # contract is positive corners and edge ratio <= 8; a physical
-                # needle tip need not satisfy the pavement angle floor.
-                xyz = candidate.xyz
-                positive_correction = dict(details, stored_quality=published)
+            xyz, positive_correction = BundleProvider._map_atlas(context.patterns, pattern, rims, correct_positive)
         except ValueError as error:
-            return fixed_rim_result(rims, str(error))
+            # A genuine free edge shares only its endpoints with pavement. If
+            # grading between unequal ends failed, try a regular grid with the
+            # exact subdivision of the opposite edge. All shared edges stay fixed.
+            if len(open_ends) != 1 or counts[0] != counts[2]:
+                return (yield from fixed_rim_result(rims, str(error)))
+            end = open_ends[0]
+            free_side, opposite = (3, 1) if end == 0 else (1, 3)
+            target = counts[opposite]
+            free = rims[free_side]
+            length = np.linalg.norm(free[-1, :2] - free[0, :2])
+            if (not caps[1 - end].attached or target <= counts[free_side] or counts[0] * target > 50000
+                    or length / target < .5 * context.network.settings.spacing):
+                return (yield from fixed_rim_result(rims, str(error)))
+            revised = list(rims)
+            revised[free_side] = np.linspace(free[0], free[-1], target + 1)
+            counts = tuple(len(rim) - 1 for rim in revised)
+            pattern = context.patterns.quad(*counts)
+            try:
+                xyz, positive_correction = BundleProvider._map_atlas(context.patterns, pattern, revised, False)
+                stored = Mesh(xyz.astype(np.float32), pattern.quads[:, ::-1], 'grass').validate()
+                if stored['maximum_edge_ratio'] > 8.:
+                    raise ValueError('Regular separator grid exceeds stored grading limit')
+            except ValueError:
+                return (yield from fixed_rim_result(rims, str(error)))
+            original_rims, rims = rims, tuple(revised)
         boundary = np.concatenate(rims)
         xyz[:, 2], extension = plateau_extension(xyz[:, :2], boundary, profiles[0].datum,
             profiles[0].rise * context.network.settings.exaggeration)
@@ -559,6 +655,13 @@ class BundleProvider(FeatureProvider):
         mesh = Mesh(xyz, pattern.quads[:, ::-1], 'grass')
         mesh.seams = {side: context.patterns.boundary(pattern, side) for side in range(4)}
         quality = mesh.validate()
+        slopes = mesh.slope_statistics(context.network.settings.exaggeration)
+        if original_rims is not None and context.network.settings.exaggeration:
+            from .publication_slopes import PublicationSlopeGuard
+            stored = mesh.with_positions(mesh.xyz.astype(np.float32).astype(float))
+            stored_slope = stored.quad_slopes(context.network.settings.exaggeration).max()
+            if max(slopes['maximum'], stored_slope) > .1 + PublicationSlopeGuard.tolerance:
+                return (yield from fixed_rim_result(original_rims, 'Regular free-end grid exceeds physical slope limit'))
         metadata = dict(quality=quality, construction='separated boundary quad atlas',
             centerline_proof_checks=proof_checks, rim_intervals=counts,
             crown_ceiling=profiles[0].rise, attached_caps=[cap.attached for cap in caps],
@@ -566,7 +669,45 @@ class BundleProvider(FeatureProvider):
             height_extension=extension,
             atlas_corner_shifts=corner_shifts,
             atlas_last_corner_shifts=(head_last, tail_last),
-            physical_slopes=mesh.slope_statistics(context.network.settings.exaggeration))
+            physical_slopes=slopes)
         if positive_correction is not None:
             metadata['positive_fixed_rim_correction'] = positive_correction
         return Part(bundle.key, mesh, metadata)
+
+    @staticmethod
+    def _map_atlas(patterns, pattern, rims, correct_positive):
+        _, back, _, front = rims
+        # u follows the Bundle; v goes left -> right in the common direction.
+        u, v = pattern.uv.T
+        samples = []
+        for side, rim in enumerate(rims):
+            ids = patterns.boundary(pattern, side)
+            parameter = pattern.uv[ids, 0 if side in (0, 2) else 1]
+            query = u if side in (0, 2) else v
+            samples.append(np.column_stack([np.interp(query, parameter, rim[:, c]) for c in range(3)]))
+        L, B, R, F = samples
+        a, b, c, d = front[0], front[-1], back[-1], back[0]
+        bilinear = ((1. - u) * (1. - v))[:, None] * a + ((1. - u) * v)[:, None] * b
+        bilinear += (u * v)[:, None] * c + (u * (1. - v))[:, None] * d
+        xyz = (1. - v[:, None]) * L + v[:, None] * R + (1. - u[:, None]) * F + u[:, None] * B - bilinear
+        for side, rim in enumerate(rims):
+            xyz[patterns.boundary(pattern, side)] = rim
+        mesh = Mesh(xyz, pattern.quads[:, ::-1], 'grass')
+        positive_correction = None
+        quality = mesh.validate()
+        stored = mesh.with_positions(mesh.xyz.astype(np.float32).astype(float)).validate()
+        maximum_ratio = max(quality['maximum_edge_ratio'], stored['maximum_edge_ratio'])
+        if maximum_ratio > 8.:
+            if not correct_positive:
+                raise ValueError(f'Bundle quad edge ratio {maximum_ratio:.4g} exceeds 8')
+            from .quality_correction import QuadShapeCorrection
+            planar = mesh.with_positions(np.c_[mesh.xyz[:, :2], np.zeros(len(mesh.xyz))])
+            candidate, details = QuadShapeCorrection(max_cells=50000).improve(planar)
+            candidate.xyz[:, 2] = mesh.xyz[:, 2]
+            measured = candidate.validate()
+            published = Mesh(candidate.xyz.astype(np.float32), candidate.quads, 'grass').validate()
+            if max(measured['maximum_edge_ratio'], published['maximum_edge_ratio']) > 8.:
+                raise ValueError('Positive Bundle separator correction failed stored grading')
+            xyz = candidate.xyz
+            positive_correction = dict(details, stored_quality=published)
+        return xyz, positive_correction

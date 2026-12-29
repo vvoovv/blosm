@@ -119,6 +119,36 @@ class SourceBodyHeightTests(unittest.TestCase):
         self.assertEqual(influence['paired_body_sources_excluded'],[])
         self.assertTrue(all(row['owner']=='actual_corner_area:8' for row in influence['influence_witnesses']))
 
+    def test_contact_filter_matches_continuous_edges_inside_outside_and_at_clearance(self):
+        from tested_python_streets.source_body_heights import _contact_block_steps, _cell_contacts
+        from tested_python_streets.source_mouth_clearance import _positive_overlap
+        from tested_python_streets.finite_containment import separated_segment
+        from tested_python_streets.updates import drain_steps
+        clearance = .0005001
+        square = np.array(((0.,0.),(1.,0.),(1.,1.),(0.,1.)))
+        polygons = [square*.1+.45, square*4.-1., square + (1.,0.),
+                    square*(3.,.1) + (-1.,.45), square+(1.+clearance*.9,0.),
+                    square+(1.+clearance*1.1,0.),
+                    np.array(((-1.,-1.),(3.,-1.),(3.,.5),(2.,.5),(2.,-.5),(-1.,-.5)))]
+        for angle in (0., .87):
+            c, s = np.cos(angle), np.sin(angle)
+            def transform(points):
+                return points @ [[c,s],[-s,c]] + (4000., -1300.)
+            cells = transform(np.array([square,square[::-1],square+(.01,.12)]))
+            shapes = [transform(p) for p in polygons]
+            foreign = [SimpleNamespace(region=SimpleNamespace(xy=p)) for p in shapes]
+            low = np.array([p.min(0) for p in shapes])
+            high = np.array([p.max(0) for p in shapes])
+            rows, cols = drain_steps(_contact_block_steps(cells,foreign,low,high,
+                                     BodyWork(BodyGuideLimits()),clearance))
+            expected = [(i,j) for i,cell in enumerate(cells) for j,p in enumerate(shapes)
+                        if _positive_overlap(cell,p) or not all(separated_segment(a,b,p,clearance=clearance)
+                        for a,b in zip(cell,np.roll(cell,-1,axis=0)))]
+            self.assertEqual(list(zip(rows,cols)), expected)
+            self.assertEqual(_cell_contacts(cells[:1],shapes[0],clearance)[0], 1)
+            self.assertEqual(_cell_contacts(cells[:1],shapes[3],clearance)[0], 0)
+            self.assertEqual(_cell_contacts(cells[:1],shapes[-1],clearance)[0], -1)
+
     def test_only_the_declared_opposite_role_is_excluded_from_body_influence(self):
         sections=(Section(1,1,((0.,1.5,0.),(5.,1.5,0.)),width=4.,interpolation=0),
                   Section(2,1,((5.,1.5,0.),(10.,1.5,0.)),width=4.,interpolation=0),

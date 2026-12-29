@@ -1,4 +1,5 @@
 """Finite physical road caps and crown-aligned direct quad surface patches."""
+from .updates import drain_steps
 import math
 import json
 import copy
@@ -154,6 +155,9 @@ class AngularSurfaceBuilder:
                 raise ValueError(str(original_error)+'; local body: '+str(error)) from error
 
     def _mapped_single(self, frame, field, outer, seam, name, *, grass=False):
+        return drain_steps(self._mapped_single_steps(frame, field, outer, seam, name, grass=grass))
+
+    def _mapped_single_steps(self, frame, field, outer, seam, name, *, grass=False):
         (physical, kinds, boundary_keys) = outer
         (shared, shared_keys) = seam
         if np.linalg.norm(physical[0] - shared[0]) > 1e-08 or np.linalg.norm(physical[-1] - shared[-1]) > 1e-08:
@@ -214,7 +218,7 @@ class AngularSurfaceBuilder:
                 measured = chart_quality(mapped)
                 correction = None
                 if not builder.accepted(measured):
-                    (mapped, correction) = QuadShapeCorrection(max_cells=self.max_cells, max_iterations=250).improve(mapped)
+                    (mapped, correction) = yield from QuadShapeCorrection(max_cells=self.max_cells, max_iterations=250).improve_steps(mapped)
                     measured = chart_quality(mapped)
                 if not builder.accepted(measured):
                     raise ValueError(f'Semantic initial quality {measured}')
@@ -223,7 +227,7 @@ class AngularSurfaceBuilder:
                 semantic_failure = str(error)
         if chart is None:
             try:
-                chart = builder.build(uv)
+                chart = yield from builder.build_steps(uv)
             except ValueError as error:
                 raise ValueError(f'Semantic: {semantic_failure}; generic: {error}') from error
         chart.metadata['semantic_first_attempt_failure'] = semantic_failure
@@ -237,7 +241,7 @@ class AngularSurfaceBuilder:
         world_correction = None
         if self.extended_grading and quality['maximum_edge_ratio']>8.:
             from .surface_quality import ProfiledQuadCorrection
-            mesh,world_correction = ProfiledQuadCorrection(max_cells=self.max_cells,max_iterations=500).improve(
+            mesh,world_correction = yield from ProfiledQuadCorrection(max_cells=self.max_cells,max_iterations=500).improve_steps(
                 mesh,(lambda xy:np.full(len(xy),field.ceiling)) if grass else field.values,
                 datum=field.datum,ceiling=field.ceiling,exaggeration=1.,maximum_slope=self.maximum_slope)
             quality = mesh.validate()
@@ -246,7 +250,7 @@ class AngularSurfaceBuilder:
         slope_correction = None
         if self.extended_grading and not grass:
             from .surface_quality import ProfiledSlopeCorrection
-            mesh, slope_correction = ProfiledSlopeCorrection(max_cells=self.max_cells).improve(
+            mesh, slope_correction = yield from ProfiledSlopeCorrection(max_cells=self.max_cells).improve_steps(
                 mesh, field.values, datum=field.datum, ceiling=field.ceiling,
                 maximum_slope=self.maximum_slope, longitudinal_bound=frame.longitudinal_bound,
                 maximum_longitudinal_slope=self.maximum_longitudinal_slope)

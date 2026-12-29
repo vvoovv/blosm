@@ -1,4 +1,5 @@
 """Original outer junctions/caps connected to the new merged run body."""
+from .updates import drain_steps
 from dataclasses import replace
 import numpy as np
 from . import model
@@ -11,7 +12,7 @@ from .bundles import BundleProvider,Member,Cap
 from .separator_ports import PORTS,SeparatorPortIndex
 from .routes import RouteTopology
 from .mesh import Assembler,Mesh
-from .validation import validate_overlaps
+from .validation import validate_overlaps_steps
 from .bundle_merged_body import MergedRunBody
 
 
@@ -74,6 +75,9 @@ class MergedRunWithExternalCap:
         return BundleProvider.cap(context,*members,end,rim_source=sampling)
 
     def build(self,context,bundle,approach,merged_cut):
+        return drain_steps(self.build_steps(context, bundle, approach, merged_cut))
+
+    def build_steps(self,context,bundle,approach,merged_cut):
         domain = self.make_domain(context,bundle,approach)
         end,settings = domain.end,context.network.settings
         members = tuple(Member((),np.empty((0,3)),member.ends) for member in domain.run.members)
@@ -96,7 +100,7 @@ class MergedRunWithExternalCap:
             reports.append(report)
         remote_station = domain.head+margin if end == 0 else domain.tail-margin
         body = MergedRunBody()
-        paving,grass,body_report = body.build(context,bundle,approach,merged_cut,remote_station=remote_station,
+        paving,grass,body_report = yield from body.build_steps(context,bundle,approach,merged_cut,remote_station=remote_station,
             remote_cuts=tuple(interfaces[role]['body_cut'][0] for role in (0,1)))
         if grass is None or end not in body.open_grass_cuts:
             raise ValueError('An attached separated mouth needs its real grass-body cut')
@@ -157,7 +161,7 @@ class MergedRunWithExternalCap:
                 floors=np.full(len(cap.mesh.xyz),domain.field.datum)
             corrected=cap.mesh;rounds=[]
             for iteration in range(8):
-                corrected,projection=SlopeProjection(max_cells=body.max_cells).solve(corrected,fixed,
+                corrected,projection=yield from SlopeProjection(max_cells=body.max_cells).solve_steps(corrected,fixed,
                     datum=domain.field.datum,ceiling=domain.field.ceiling,maximum_slope=.1,minimum_heights=floors)
                 filled,drainage=BoundaryDrainage(max_cells=body.max_cells).fill(corrected,fixed)
                 rounds.append(dict(projection=projection,drainage=drainage))
@@ -219,7 +223,7 @@ class MergedRunWithExternalCap:
                       separator=published_separator.slope_statistics()['maximum'])
         if max(slopes.values()) > .1+1e-6:
             raise ValueError('Complete attached run exceeded its physical slope limits: '+str(slopes))
-        overlap = validate_overlaps({model.Key('pave_probe',0):pavement,model.Key('grass_probe',0):separator},cell_size=2.)
+        overlap = yield from validate_overlaps_steps({model.Key('pave_probe',0):pavement,model.Key('grass_probe',0):separator},cell_size=2.)
         self.pavement_keys = [None]*len(pavement.xyz)
         for key,at in assembly.lookup.items():
             self.pavement_keys[at] = key

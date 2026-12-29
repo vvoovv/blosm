@@ -13,6 +13,20 @@ from tested_python_streets.validation import validate_overlaps
 
 
 class PythonDirectQuadChartTests(unittest.TestCase):
+    @unittest.skipUnless(hasattr(np, 'vecdot'), 'NumPy 2 batch dot product')
+    def test_radial_batch_matches_scalar_and_declines_marginal_windows(self):
+        transition = RadialTransition(PatternLibrary())
+        outer = np.tile([[5., -3.], [5., -1.], [5., 1.], [5., 3.]], (12, 1, 1))
+        inner = np.tile([[3., -2.], [3., 2.]], (12, 1, 1))
+        outer[:, :, 0] += np.arange(12)[:, None]*.05
+        batch = transition._parameter_batch(outer, inner)
+        np.testing.assert_array_equal(batch[0], np.arange(12))
+        for i in range(12):
+            for expected, column in zip(transition._parameters(outer[i], inner[i]), batch[1:]):
+                np.testing.assert_array_equal(column[i], expected)
+        inner[0, :, 0] = 5.-1e-8
+        self.assertIsNone(transition._parameter_batch(outer, inner))
+
     def test_cancel_while_grading_keeps_the_source_rim_available_for_a_retry(self):
         chart = LayeredQuadChart(PatternLibrary())
         rim = np.array(((0., 0.), (2., 0.), (2., 2.), (0., 2.)))
@@ -40,6 +54,28 @@ class PythonDirectQuadChartTests(unittest.TestCase):
         np.testing.assert_array_equal(rim, original)
         mesh = chart.build(rim).mesh
         np.testing.assert_array_equal(mesh.xyz[mesh.seams[0], :2], original)
+
+    def test_batched_transitions_keep_scalar_coordinates_and_rejections(self):
+        transition = RadialTransition(PatternLibrary())
+        rng = np.random.default_rng(133)
+        angles = np.cumsum(rng.uniform(.01, .4, (64, 4)), axis=1)
+        rays = np.stack((np.cos(angles), np.sin(angles)), axis=2)
+        outer = rays*rng.uniform(1., 9., (64, 4, 1))
+        inner = rays[:, (0, 3)]*rng.uniform(.1, 4., (64, 2, 1))
+        inner[0, 1] = inner[0, 0]
+        batch = {i: (ratio, nodes) for i, ratio, nodes in transition.best_batch(outer, inner)}
+        self.assertTrue(batch)
+        self.assertNotIn(0, batch)
+        for i, (a, b) in enumerate(zip(outer, inner)):
+            candidates = transition.candidates(a, b)
+            if not candidates:
+                self.assertNotIn(i, batch)
+                continue
+            ratio, nodes = min(candidates, key=lambda row: round(row[0], 7))
+            self.assertEqual(batch[i][0], ratio)
+            np.testing.assert_array_equal(batch[i][1], nodes)
+        with self.assertRaises(ValueError):
+            list(transition.best_batch(np.repeat(outer, 2, 0), np.repeat(inner, 2, 0)))
 
     def test_three_to_one_template_is_positive_for_varied_concave_radial_fronts(self):
         patterns = PatternLibrary()

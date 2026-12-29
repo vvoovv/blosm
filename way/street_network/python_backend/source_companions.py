@@ -8,8 +8,6 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 from .bundle_merged_entrances import PairedAngularEntrance
-from .paired_junction_preparation import discover, PairedJunctionPreparationUnavailable
-from .paired_source_sampling import canonical_reprepare, verify_shared_source_phase
 
 
 @dataclass(frozen=True)
@@ -56,6 +54,8 @@ def prepare(context, groups, *, prepared_bundle_ids=()):
         # quietly choose one by distance or discard an original junction.
         if len(matches) != 1:
             continue
+        from .paired_junction_preparation import discover, PairedJunctionPreparationUnavailable
+        from .paired_source_sampling import canonical_reprepare, verify_shared_source_phase
         bundle, group, approach = matches[0]
         terminal = SimpleNamespace(bundle_id=bundle_id,
                                    layout=SimpleNamespace(approaches=(approach,)))

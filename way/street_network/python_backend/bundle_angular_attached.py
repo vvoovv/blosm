@@ -28,9 +28,13 @@ class AttachedAngularPlan:
     @classmethod
     def build(cls, context, bundle):
         from .bundle_compounds import compound_owners
-        if compound_owners(context, bundle):
+        from .ordinary_angular_ports import ordinary_ports, visible_overlap
+        owners = compound_owners(context, bundle)
+        if owners and not ordinary_ports(context, bundle, owners):
             raise AxialChartUnavailable('Compound-owned mouths require their visible-region Bundle construction')
         domain = AngularAttachedDomain(context, bundle)
+        if owners and not visible_overlap(domain):
+            raise AxialChartUnavailable('Ordinary angular mouths need visible overlap between separated ends')
         from .bundle_cap_sampling import cap_parities
         domain.cap_parities = cap_parities(context, bundle)
         return cls.from_domain(context, bundle, domain)
@@ -108,6 +112,44 @@ class AttachedAngularPlan:
     def pavement(self, context):
         return self._pavement
 
+    def _checked_cap(self, cap, remaining):
+        """Keep the original cap whenever its physical and stored slopes pass."""
+        from .publication_slopes import PublicationSlopeGuard
+        from .fixed_grass_heights import boundary_edges, boundary_mask, reconcile
+        from .direct_quad_layout import inset_physical_faces
+
+        mesh = cap.mesh
+        if len(mesh.quads) > remaining:
+            raise ValueError('Attached angular Bundle exceeded its complete cell budget')
+        scale = self.settings.exaggeration
+        guard = PublicationSlopeGuard()
+        stored = guard.physical_buffer(mesh, self.datum, scale or 1.)
+        initial = float(mesh.quad_slopes().max())
+        stored_max = float(stored.quad_slopes().max())
+        if initial <= self.maximum_slope + 1e-8 and stored_max <= self.maximum_slope + guard.tolerance:
+            return cap
+
+        # A corner spanning three prescribed vertices can be infeasible
+        # even with all other heights free. Separate its two rim edges.
+        fixed = boundary_mask(mesh)
+        floor = guard.fixed_gradient_floors(mesh, fixed, self.datum)
+        bad = np.flatnonzero(floor.max(axis=1) > self.maximum_slope + guard.tolerance)
+        choices = []
+        if len(bad):
+            mesh, choices = inset_physical_faces(mesh, bad, remaining)
+            if not np.array_equal(boundary_edges(mesh), boundary_edges(cap.mesh)):
+                raise ValueError('Angular cap refinement changed its boundary')
+        _, _, physical, report = reconcile(self._display(mesh), datum=self.datum,
+            ceiling=self.field.ceiling, exaggeration=scale, physical_mesh=mesh,
+            max_cells=self.max_cells, policy='attached_angular_fixed_cap')
+        quality = physical.validate()
+        if quality['maximum_edge_ratio'] > 8. or report['maximum_physical_slope'] > self.maximum_slope + 1e-8:
+            raise ValueError('Attached angular separator exceeded its physical quality limits')
+        report.update(original_quads=len(cap.mesh.quads), insets=choices,
+                      original_slope=initial, original_stored_slope=stored_max)
+        return replace(cap, mesh=physical, metadata=dict(cap.metadata, quality=quality,
+            physical_slopes=physical.slope_statistics(), fixed_grass_reconciliation=report))
+
     def separator(self, context):
         if self._separator is not None:
             return self._separator
@@ -144,7 +186,9 @@ class AttachedAngularPlan:
                 raise ValueError('Attached angular separator lost its actual rounded junction cap')
             cap = BundleProvider.region(physical, self.bundle, restricted,
                 [actual, flat] if end == 0 else [flat, actual], self.proof_checks)
-            caps.append(cap)
+            remaining = (self.max_cells - len(self.query.quads) - len(self._grass_body.quads)
+                         - sum(len(part.mesh.quads) for part in caps))
+            caps.append(self._checked_cap(cap, remaining))
             joins.append((flat.rim[0], flat.rim[-1], len(flat.rim)-1))
         assembly = Assembler()
         assembly.add(self._grass_body.xyz, self._grass_body.quads,

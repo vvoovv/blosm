@@ -38,9 +38,22 @@ class QuadRefiner:
             atlases.append(pattern)
         assembly = Assembler()
         evaluate_steps = getattr(field, 'evaluate_steps', None)
+        from .conforming_boundary_refinement import _add_plain_run
+        corners = {(0., 0.): 0, (1., 0.): 1, (1., 1.): 2, (0., 1.): 3}
+        stop = 0
         for fi, (q, pattern) in enumerate(zip(mesh.quads, atlases)):
             if fi % 8 == 0:
                 yield
+            if fi < stop:
+                continue
+            if len(pattern.uv) == 4 and len(pattern.quads) == 1:
+                order = [corners.get(tuple(point)) for point in pattern.uv]
+                if set(order) == {0, 1, 2, 3}:
+                    stop = fi + 1
+                    while stop < min(len(atlases), fi + 128) and atlases[stop] is pattern:
+                        stop += 1
+                    _add_plain_run(assembly, mesh, mesh.quads[fi:stop], np.asarray(order), pattern)
+                    continue
             u, v = pattern.uv.T
             p = mesh.xyz[q, :2]
             xy = (((1. - u) * (1. - v))[:, None] * p[0] + (u * (1. - v))[:, None] * p[1]

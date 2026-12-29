@@ -253,7 +253,7 @@ def _close(planner, members, owners):
     return drain_steps(_close_steps(planner, members, owners))
 
 
-def _close_steps(planner, members, owners):
+def _close_steps(planner, members, owners, *, admit=None):
     from .compound_preparation import CompoundExpansionRequired
     from .source_pool_budget import MAXIMUM_ORIGINAL_SITES, certify_steps
     history = []
@@ -264,6 +264,8 @@ def _close_steps(planner, members, owners):
         if len(members) > MAXIMUM_ORIGINAL_SITES:
             raise ValueError('Coupled source closure exceeds its existing original source-pool budget')
         token = tuple(sorted(members))
+        if admit is not None:
+            admit(token)
         try:
             group = yield from planner.exterior_steps(token)
         except CompoundExpansionRequired as required:

@@ -15,7 +15,7 @@ from .paths import right
 from .generated_junction_curbs import GeneratedJunctionArea
 from .model import Key
 
-SOURCE_ARC_POLICY = "5-original-terminal-chord-contact"
+SOURCE_ARC_POLICY = "6-reserve-shared-circular-contacts"
 
 class RetainedArcReconciliationError(ValueError):
     """A finite retained-circle construction failed an original source gate."""
@@ -251,6 +251,66 @@ def _chord_contact(loop,first,last,corner,value,source_inventory,*,prepared_boun
     raise ValueError('Analytical contact has no retained source-chord ancestry')
 
 
+def _contacts(a,b,aview,bview,ll,rl,sampled_crossing,radius):
+    """Analytical contacts only. No wedge, chord sampling or union."""
+    d=float(np.linalg.norm(b.center-a.center));ra,rb=a.radius-radius,b.radius-radius
+    if min(ra,rb)<=0. or not abs(ra-rb)<d<ra+rb:
+        raise RetainedArcFitUnavailable('No internally tangent circle inside both parent disks')
+    ex=(b.center-a.center)/d;along=(ra*ra-rb*rb+d*d)/(2.*d)
+    h=math.sqrt(max(0.,ra*ra-along*along));middle=a.center+along*ex
+    original_along=(a.radius*a.radius-b.radius*b.radius+d*d)/(2.*d)
+    original_h=math.sqrt(max(0.,a.radius*a.radius-original_along*original_along))
+    original_middle=a.center+original_along*ex
+    crossing=min((original_middle+original_h*right(ex),original_middle-original_h*right(ex)),
+        key=lambda xy:np.linalg.norm(xy-sampled_crossing))
+    center=min((middle+h*right(ex),middle-h*right(ex)),key=lambda xy:np.linalg.norm(xy-crossing))
+    contact_a=a.center+a.radius/ra*(center-a.center)
+    contact_b=b.center+b.radius/rb*(center-b.center)
+    aref=(float(aview.circle_parameter(np.clip(ll.last,*aview.circle_bounds)))
+          if aview.circle_interval is not None else ll.last)
+    bref=(float(bview.circle_parameter(np.clip(rl.first,*bview.circle_bounds)))
+          if bview.circle_interval is not None else rl.first)
+    pa=phase(a,crossing,aref);pb=phase(b,crossing,bref)
+    fa,fb=phase(a,contact_a,pa),phase(b,contact_b,pb)
+    return crossing,center,contact_a,contact_b,fa,pa,pb,fb
+
+
+def _future_intervals(group,sources,switches,parents_by_pair,strict):
+    """A later join needs at least its smallest allowed bite on each parent.
+
+    With centre distance d and parent radii R,S the derivative of the
+    contact angle cosine is (d²-(R-S)²)/(2d(R-r)²) > 0. On this crossing
+    branch consumption grows with r on both parents. This bound can only
+    reject a choice. The actual later fit still needs all source checks.
+    """
+    seen=set()
+    future={}
+    for i,((li,at,left,right,_),parents) in enumerate(zip(switches,parents_by_pair)):
+        if i in strict:continue
+        loop=group.loops[li]
+        labels=tuple(rim_label(loop.spans[j],sources) for j in (at-1,at))
+        keys=((left,labels[0].index),(right,labels[1].index))
+        shared=seen.intersection(keys)
+        seen.update(keys)
+        if not shared:continue
+        views=[]
+        for (owner,index),corner in zip(keys,parents):
+            curve=sources[owner].layout.boundaries[index]
+            if isinstance(curve,OriginalAnalyticalCircleCurve):curve=curve.original_prepared_curve
+            views.append(OriginalAnalyticalCircleCurve(owner,index,curve,corner))
+        radius=tuple(auxiliary_candidates(*parents))[-1][0]
+        try:
+            *_,fa,pa,pb,fb=_contacts(*parents,*views,*labels,loop.xy[at],radius)
+        except RetainedArcFitUnavailable:
+            continue
+        if not (0.<=fa<pa<=1. and 0.<=pb<fb<=1.):continue
+        arcs=tuple(SimpleNamespace(owner=key[0],curve_index=key[1],original_corner=corner,
+            original_curve=view.original_prepared_curve,consumed_circle_parameters=interval)
+            for key,corner,view,interval in zip(keys,parents,views,((fa,pa),(pb,fb))) if key in shared)
+        future[i]=SimpleNamespace(parent_arcs=arcs)
+    return future
+
+
 def prepare_pair(group,loop_index,join_index,owner,radius,*,attempted_radii=(),explicit_candidate=False,
                  spacing,tolerance,max_samples=8192):
     if (not math.isfinite(radius) or radius<.5 or not all(math.isfinite(x) and x>0. for x in (spacing,tolerance))
@@ -287,26 +347,9 @@ def prepare_pair(group,loop_index,join_index,owner,radius,*,attempted_radii=(),e
     required=max((float(c.requested_radius or c.radius) for c in (a,b) if c.radius_mode=="STRICT"),default=0.)
     if radius<required:
         raise RetainedArcFitUnavailable("Derived boundary fillet violates an original STRICT minimum")
-    d=float(np.linalg.norm(b.center-a.center));ra,rb=a.radius-radius,b.radius-radius
-    if min(ra,rb)<=0. or not abs(ra-rb)<d<ra+rb:
-        raise RetainedArcFitUnavailable('No internally tangent circle inside both parent disks')
-    ex=(b.center-a.center)/d;along=(ra*ra-rb*rb+d*d)/(2.*d)
-    h=math.sqrt(max(0.,ra*ra-along*along));middle=a.center+along*ex
     sampled_crossing=loop.xy[join_index]
-    original_along=(a.radius*a.radius-b.radius*b.radius+d*d)/(2.*d)
-    original_h=math.sqrt(max(0.,a.radius*a.radius-original_along*original_along))
-    original_middle=a.center+original_along*ex
-    crossing=min((original_middle+original_h*right(ex),original_middle-original_h*right(ex)),
-        key=lambda xy:np.linalg.norm(xy-sampled_crossing))
-    center=min((middle+h*right(ex),middle-h*right(ex)),key=lambda xy:np.linalg.norm(xy-crossing))
-    contact_a=a.center+a.radius/ra*(center-a.center)
-    contact_b=b.center+b.radius/rb*(center-b.center)
-    aref=(float(aview.circle_parameter(np.clip(ll.last,*aview.circle_bounds)))
-          if aview.circle_interval is not None else ll.last)
-    bref=(float(bview.circle_parameter(np.clip(rl.first,*bview.circle_bounds)))
-          if bview.circle_interval is not None else rl.first)
-    pa=phase(a,crossing,aref);pb=phase(b,crossing,bref)
-    fa,fb=phase(a,contact_a,pa),phase(b,contact_b,pb)
+    crossing,center,contact_a,contact_b,fa,pa,pb,fb=_contacts(
+        a,b,aview,bview,ll,rl,sampled_crossing,radius)
     before=join_index-1
     while before>0 and loop.spans[before-1].owner==left.owner:before-=1
     after=join_index
@@ -754,6 +797,8 @@ def reconcile_steps(planner,group,*,maximum_pairs=16,maximum_batches=2):
             except RetainedArcFitUnavailable as failure:
                 raise RetainedArcReconciliationError('No allowed finite retained-circle fillet meets the original radius constraints (STRICT)') from failure
             strict_prepared[index]=prepared;strict_reserved.append(prepared[0])
+        future=(_future_intervals(group,sources,switches,parents_by_pair,strict_prepared)
+                if len(switches)>1 else {})
         fillets=[];wedges=[]
         reservation_declines=[]
         for index,(switch,parents) in enumerate(zip(switches,parents_by_pair)):
@@ -778,6 +823,14 @@ def reconcile_steps(planner,group,*,maximum_pairs=16,maximum_batches=2):
                             reservation_declines.append(dict(owner=owner.text(),radius=radius,
                                 reason='OVERLAPPING_CONSUMED_ORIGINAL_PARENT_INTERVAL'))
                             raise
+                        for later,bound in future.items():
+                            if later<=index:continue
+                            try:check_consumed_reservations(prepared[0],(bound,))
+                            except RetainedArcFitUnavailable:
+                                reservation_declines.append(dict(owner=owner.text(),radius=radius,
+                                    reason='FUTURE_MINIMUM_PARENT_INTERVAL',
+                                    reserved_for=Key('retained_arc_fillet',len(existing)+later).text()))
+                                raise
                         selected=prepared
                     except RetainedArcFitUnavailable:continue
                     break
@@ -820,7 +873,7 @@ def reconcile_steps(planner,group,*,maximum_pairs=16,maximum_batches=2):
         if CompoundPortPlanner.incomplete_ports(result):
             raise RetainedArcReconciliationError('Retained-arc union clips an original incoming profile')
         consumed={claim.section_id for claim in result.claims}
-        CompoundPortPlanner(context,tuple(planner.sites.values()),{}).check_support(consumed,result.loops[0])
+        yield from CompoundPortPlanner(context,tuple(planner.sites.values()),{}).check_support_steps(consumed,result.loops[0])
         result.physical_layout.source_cycle_full_width_proof=yield from certify_layout_steps(context,result,consumed)
         result.physical_layout.source_retained_arc_policy=dict(policy=SOURCE_ARC_POLICY,
             batches=batch+1,visited_pairs=len(visited),maximum_pairs=maximum_pairs,

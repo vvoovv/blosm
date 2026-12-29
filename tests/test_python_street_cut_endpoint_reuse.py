@@ -16,6 +16,11 @@ from tested_python_streets.physical_hole_cuts import PhysicalHoleCuts
 from tested_python_streets.sampling import AnalyticalBoundarySampler
 
 
+def _use_existing_rim(self, value):
+    yield
+    return value
+
+
 class CutEndpointReuseTests(unittest.TestCase):
     def test_only_strict_near_end_generated_contacts_reuse_the_chord_vertex(self):
         group=holed_region(((-2.,-1.,2.,1.),))
@@ -39,7 +44,7 @@ class CutEndpointReuseTests(unittest.TestCase):
             chart=CompoundQuadChart(PatternLibrary(),four_sided=True,
                 partitioner=CompoundPartitioner(policy=policy,require_visibility=False))
             # This fixture already supplies its complete literal polygon rim.
-            with patch.object(AnalyticalBoundarySampler,'build',lambda self,value:value):
+            with patch.object(AnalyticalBoundarySampler, 'build_steps', _use_existing_rim):
                 outputs.append(chart.build(group,context))
             self.assertFalse(policy.endpoint_reuse_reports)
         first,last=outputs

@@ -45,6 +45,62 @@ def boundary(rule):
 
 
 class BoundaryJetPieceTests(unittest.TestCase):
+    def test_degree_five_windows_preserve_supplied_coefficients_and_replay_errors(self):
+        from tested_python_streets import boundary_jet_batch as batch
+        from tested_python_streets.conditions import CurbEdge
+        for count in (63, 64, 65):
+            rules = tuple(CurbEdge(.02, .07, .03, .04, count, i, i+1, (1., 0.))
+                          for i in range(count))
+            intervals = [(0., 1.)] * count
+            def compile_all(scratch):
+                return [row for row in batch.compile_steps(rules, intervals, 1e-8, scratch)
+                        if row is not None]
+            with patch.object(batch, '_fit', side_effect=AssertionError):
+                expected = compile_all(4096)
+            for error in (None, np.linalg.LinAlgError('replay')):
+                with patch.object(batch, '_fit', wraps=batch._fit, side_effect=error) as fit:
+                    result = compile_all(8 << 20)
+                    self.assertEqual(fit.call_count, (count+63)//64)
+                self.assertEqual(len(result), count)
+                for actual, reference in zip(result, expected):
+                    self.assertEqual(actual[0].tobytes(), reference[0].tobytes())
+                    self.assertEqual(actual[1:], reference[1:])
+
+    def test_batch_keeps_exact_branch_side_and_horner_order(self):
+        class ManyKnots(OneSided):
+            def polynomial_breaks(self):
+                return (.125, np.nextafter(.125, 1.), .25, .375, .5, .99)
+
+        rules = (SplitLinear(), OneSided(), PlateauEdge(.04), ManyKnots())
+        field = BoundaryJetField((replace(boundary(Linear()), rules=rules),))
+        rng = np.random.default_rng(814)
+        t = rng.uniform(-1., 2., (6000, 4)).clip(0., 1.)
+        for edge, rule in enumerate(rules):
+            for i, x in enumerate(getattr(rule, 'polynomial_breaks', lambda: ())()):
+                t[3*i:3*i+3, edge] = np.nextafter(x, 0.), x, np.nextafter(x, 1.)
+        expected = np.empty(t.shape + (3,))
+        for edge, rule in enumerate(rules):
+            bounds = np.asarray((0., *getattr(rule, 'polynomial_breaks', lambda: ())(), 1.))
+            # Independent per-edge search, including both clamped ends.
+            at = t[:, edge]
+            branch = np.searchsorted(bounds[1:-1], at, side='right')
+            local = (at - bounds[branch]) / (bounds[branch + 1] - bounds[branch])
+            value = np.zeros((len(t), 3))
+            for c in field.coefficients[::-1]:
+                value = value * local[:, None] + c[field._offsets[edge] + branch]
+            expected[:, edge] = value
+        np.testing.assert_array_equal(field._projected_jets(t), expected)
+
+    def test_large_unsplit_field_retains_the_original_height_blend(self):
+        from _python_surface_performance_reference import ReferenceBoundaryJetField
+        data = replace(boundary(Linear()), rules=(Linear(),) * 4)
+        controls = tuple(replace(data, xy=data.xy + (2*i, 0.)) for i in range(12))
+        sample = np.random.default_rng(24).uniform((-10., -4.), (35., 7.), (1337, 2))
+        points = np.vstack((sample, *(b.xy for b in controls)))
+        expected = ReferenceBoundaryJetField(controls)(points)
+        actual = BoundaryJetField(controls, scratch_bytes=16384)(points)
+        np.testing.assert_array_equal(actual, expected)
+
     def test_declared_knot_meets_original_fit_limit_and_keeps_original_edge_weights(self):
         with self.assertRaisesRegex(ValueError,'different approximation branch'):
             BoundaryJetField((boundary(Kink()),))
@@ -70,6 +126,19 @@ class BoundaryJetPieceTests(unittest.TestCase):
         self.assertEqual(split.batch_rows,original.batch_rows)
         for _,bounds,coefficients in split._pieces:
             self.assertFalse(bounds.flags.writeable);self.assertFalse(coefficients.flags.writeable)
+
+    def test_compilation_can_yield_between_pieces_and_reproduce_the_sync_field(self):
+        from tested_python_streets.updates import drain_steps
+        data = boundary(SplitLinear())
+        points = np.array(((.1,.1),(.4,.2),(.7,.3)))
+        expected = BoundaryJetField((data,))
+        work = BoundaryJetField.build_steps((data,))
+        next(work)
+        next(work)
+        work.close()
+        actual = drain_steps(BoundaryJetField.build_steps((data,)))
+        self.assertEqual(actual.metadata, expected.metadata)
+        np.testing.assert_array_equal(actual(points), expected(points))
 
     def test_true_one_sided_source_jets_are_not_averaged_at_a_declared_break(self):
         field=BoundaryJetField((boundary(OneSided()),))

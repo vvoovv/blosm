@@ -2,7 +2,11 @@
 from dataclasses import replace
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import _python_street_package
+from tested_python_streets.compound_surfaces import CompoundPhysicalSlopeError, CompoundSurfaceBuilder
+from tested_python_streets.partition import CompoundQuadChart
+from tested_python_streets import paired_interval_atlas
 from test_python_street_partial_bundle_claims import paired_ends
 from tested_python_streets.partial_bundle_claims import prepare
 from tested_python_streets.paired_interval_atlas import eligible,original_intervals,PairedIntervalCuts
@@ -14,7 +18,7 @@ from tested_python_streets.providers import PathProvider
 from tested_python_streets.profiles import ProfileProvider
 from tested_python_streets.routes import Route,RouteTopology
 from tested_python_streets.intersections import Approach
-from tested_python_streets.updates import BuildContext,UpdateCoordinator
+from tested_python_streets.updates import BuildContext,UpdateCoordinator,drain_steps
 
 
 def fixture(reverse=False):
@@ -79,6 +83,90 @@ class PairedIntervalAtlasTests(unittest.TestCase):
         self.assertFalse(eligible(group))
         with self.assertRaisesRegex(ValueError,'original member role'):
             PairedIntervalCuts(original,2)
+
+
+class PairedSlopeRetryTests(unittest.TestCase):
+    def setUp(self):
+        self.context, self.group = fixture()
+        self.builder = CompoundSurfaceBuilder(self.context.patterns, source_heights=True)
+        self.primary = SimpleNamespace(metadata=dict(
+            chart_policy='PairedIntervalCuts', paired_interval_atlas=True))
+        self.alternate = SimpleNamespace(metadata=dict(chart_policy='OwnedPairedPrefixCuts'))
+        self.surface = SimpleNamespace(metadata={})
+
+    def test_only_a_physical_slope_rejection_retries_the_chart(self):
+        for outcome in (self.surface, ValueError('bad source'), CompoundPhysicalSlopeError('slope limit')):
+            with self.subTest(outcome=outcome):
+                attempts = [outcome, self.surface]
+
+                def evaluate(chart, context, one_sided):
+                    value = attempts.pop(0)
+                    if isinstance(value, ValueError):
+                        raise value
+                    return iter_return(value)
+
+                with patch.object(CompoundQuadChart, 'build_steps', return_value=iter_return(self.primary)), \
+                        patch.object(self.builder, '_build_on_chart_steps', side_effect=evaluate) as evaluate_chart, \
+                        patch.object(paired_interval_atlas, 'retry_owned_prefix_steps',
+                                     return_value=iter_return(self.alternate)) as retry:
+                    if type(outcome) is ValueError:
+                        with self.assertRaisesRegex(ValueError, 'bad source'):
+                            self.builder.build(self.group, self.context)
+                    else:
+                        self.assertIs(self.builder.build(self.group, self.context), self.surface)
+                    if isinstance(outcome, CompoundPhysicalSlopeError):
+                        retry.assert_called_once()
+                        self.assertIs(retry.call_args.args[1], self.group)
+                        self.assertEqual(evaluate_chart.call_count, 2)
+                        self.assertEqual(self.surface.metadata['physical_slope_chart_retry']['accepted_chart'],
+                                         'OwnedPairedPrefixCuts')
+                    else:
+                        retry.assert_not_called()
+                        self.assertEqual(evaluate_chart.call_count, 1)
+
+    def test_rejected_alternate_stops_after_one_retry(self):
+        with patch.object(CompoundQuadChart, 'build_steps', return_value=iter_return(self.primary)), \
+                patch.object(self.builder, '_build_on_chart_steps', side_effect=[
+                    CompoundPhysicalSlopeError('primary slope'), CompoundPhysicalSlopeError('alternate slope')]), \
+                patch.object(paired_interval_atlas, 'retry_owned_prefix_steps',
+                             return_value=iter_return(self.alternate)) as retry:
+            with self.assertRaisesRegex(ValueError, 'primary slope.*alternate slope'):
+                self.builder.build(self.group, self.context)
+            retry.assert_called_once()
+
+    def test_cancellation_closes_the_alternate_chart_builder(self):
+        closed = []
+
+        def alternate():
+            try:
+                yield "alternate chart"
+            finally:
+                closed.append(True)
+            return self.alternate
+
+        with patch.object(CompoundQuadChart, 'build_steps', return_value=iter_return(self.primary)), \
+                patch.object(self.builder, '_build_on_chart_steps',
+                             side_effect=CompoundPhysicalSlopeError('primary slope')) as evaluate_chart, \
+                patch.object(paired_interval_atlas, 'retry_owned_prefix_steps', return_value=alternate()):
+            steps = self.builder.build_steps(self.group, self.context)
+            next(steps)
+            self.assertEqual(next(steps), "alternate chart")
+            steps.close()
+            self.assertEqual(closed, [True])
+            evaluate_chart.assert_called_once()
+
+    def test_retry_cannot_build_a_chart_after_source_proof_failure(self):
+        with patch.object(paired_interval_atlas, 'certify_layout_steps', side_effect=ValueError('bad width')), \
+                patch.object(paired_interval_atlas, '_owned_prefix_chart_steps') as chart:
+            with self.assertRaisesRegex(ValueError, 'bad width'):
+                drain_steps(paired_interval_atlas.retry_owned_prefix_steps(
+                    self.builder, self.group, self.context, 'primary slope'))
+            chart.assert_not_called()
+
+
+def iter_return(value):
+    yield
+    return value
 
 
 if __name__=='__main__':unittest.main()

@@ -103,6 +103,10 @@ def neighboring_junctions(attachments, site):
     return tuple(result[key] for key in sorted(result))
 
 
+class TransitionRatioError(ValueError):
+    """A candidate failed the quad aspect check after geometric fitting."""
+
+
 @dataclass(frozen=True)
 class TransitionClearance:
     limits: np.ndarray
@@ -130,6 +134,30 @@ class TransitionClearance:
             raise ValueError('A neighboring junction consumes the Section transition span; shared region ownership is required')
         limits.flags.writeable = False
         return cls(limits, tuple(constraints))
+
+    def balanced(self, approaches):
+        """Maximize the shorter of the two available even-row spans."""
+        limits = self.limits.copy()
+        constraints = [dict(row) for row in self.constraints]
+        for i, arm in enumerate(approaches):
+            rows = [r for r in constraints if (r['section'], r['end']) == (arm.source.id, arm.end)]
+            if not rows:
+                continue
+            nearest = min(rows, key=lambda r: r['remaining_source_length'])
+            remaining, gap = nearest['remaining_source_length'], nearest['clearance']
+            cap = min(.4 * arm.length, remaining / 2.)
+            if not gap < remaining < 2. * gap or cap <= limits[i]:
+                continue
+            limits[i] = cap
+            for row in rows:
+                if row['maximum_distance'] < cap:
+                    row.update(preferred_clearance=row['clearance'],
+                               clearance=row['remaining_source_length'] - cap,
+                               maximum_distance=cap)
+        if np.array_equal(limits, self.limits):
+            return None
+        limits.flags.writeable = False
+        return TransitionClearance(limits, tuple(constraints))
 
 
 def _certify_orientation(first, second, *, budget=8192):
@@ -192,6 +220,58 @@ class SectionTransition:
     height_corrections: np.ndarray = None
 
     @classmethod
+    def solve_layout(cls, context, site, approaches, neighbors):
+        """Only a real neighboring mouth can lend part of its preferred gap."""
+        clearance = TransitionClearance.build(context, approaches, neighbors)
+        try:
+            return cls.solve(context, site, approaches, clearance)
+        except TransitionRatioError as original:
+            from .exact_transitions import exact_path
+            if any(exact_path(a.path) for a in approaches):
+                raise
+            retry = clearance.balanced(approaches)
+            if retry is None:
+                raise
+            try:
+                result = cls.solve(context, site, approaches, retry)
+                result.check_retained_strips(context, retry)
+                return result
+            except ValueError as refusal:
+                raise original from refusal
+
+    def check_retained_strips(self, context, clearance):
+        from .mesh import publication_coordinates
+        from .providers import RoadSampling
+        from .profiles import memberships
+        from .road_grading import valid_road_grid
+        mesh = self.mesh(context.patterns, 1.)
+        stored = mesh.with_positions(publication_coordinates(mesh.xyz, 1., physical=True))
+        if stored.validate()['maximum_edge_ratio'] > 8.:
+            raise ValueError('Stored transition exceeds the quad edge ratio limit')
+        members = memberships(context.network)
+        for arm, distance in zip(self.approaches, self.distances):
+            rows = [r for r in clearance.constraints if 'preferred_clearance' in r
+                    and (r['section'], r['end']) == (arm.source.id, arm.end)]
+            if not rows:
+                continue
+            for row in rows:
+                row['retained_length'] = row['remaining_source_length'] - distance
+            nearest = min(rows, key=lambda r: r['retained_length'])
+            trim = distance if arm.end == 0 else arm.length - distance
+            low, high = sorted((trim, nearest['mouth_station']))
+            sampling = RoadSampling(low, high, 'curvature_refinement' in self.certification)
+            profile = None if arm.source.id in members else context[Key('profile', arm.source.id)]
+            stations, q = sampling.grid(arm.path, context.network.settings, profile)
+            if q is not None:
+                # graded_bend_grid already certified the varying transverse
+                # rows in both numerical and published coordinates.
+                continue
+            q = np.linspace(-1., 1., self.across + 1)
+            offsets = arm.source.offset + .5 * arm.width * q
+            if not valid_road_grid(arm.path, stations, offsets):
+                raise ValueError('Retained road strip needs a different row partition')
+
+    @classmethod
     def solve(cls, context, site, approaches, clearance=None, *, _local_curvature=False):
         first, last = approaches
         if abs(first.profile.datum - last.profile.datum) > 1e-8:
@@ -218,6 +298,7 @@ class SectionTransition:
         from .intersections import half_intervals
         across = 2 * half_intervals(context.network.settings)
         failures = []
+        ratio_failure = False
         previous = None
         for factor in (1., 1.5, 2., 3., 4.):
             distances = np.minimum(.5 * desired * factor, limits)
@@ -271,6 +352,7 @@ class SectionTransition:
                              rows, across, parameters, certification)
                 return cls.certify(context, result, clearance)
             except ValueError as error:
+                ratio_failure |= isinstance(error, TransitionRatioError)
                 failures.append(str(error))
         if all(exact):
             from .transition_fitting import ExactTransitionFitter
@@ -282,7 +364,8 @@ class SectionTransition:
             # failed Smooth scan retries the same finite trims/polynomials
             # with tighter complete-curve proofs, retaining all mesh guards.
             return cls.solve(context, site, approaches, clearance, _local_curvature=True)
-        raise ValueError('No bounded dimensional Section transition fits its source spans: ' + '; '.join(dict.fromkeys(failures)))
+        refusal = TransitionRatioError if ratio_failure else ValueError
+        raise refusal('No bounded dimensional Section transition fits its source spans: ' + '; '.join(dict.fromkeys(failures)))
 
     @staticmethod
     def certify(context, result, clearance):
@@ -292,7 +375,7 @@ class SectionTransition:
         mesh = result.mesh(context.patterns, exaggeration=1.)
         quality = mesh.validate()
         if quality['maximum_edge_ratio'] > 8.:
-            raise ValueError('Section transition quad edge ratio exceeds 8')
+            raise TransitionRatioError('Section transition quad edge ratio exceeds 8')
         incoming = max(float(np.max(abs(a.profile.derivative(np.array((-1., 1.))))))
                        * 2. / a.width for a in approaches)
         limit = max(.03, 1.1 * incoming)

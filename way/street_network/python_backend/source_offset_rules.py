@@ -3,6 +3,8 @@
 Only prediction pieces are introduced. Physical curves, chords, mouth planes,
 source profiles and original native station domains remain caller-owned data.
 """
+from bisect import bisect_left, bisect_right
+
 import numpy as np
 from .model import End,Intersection,Key
 from .routes import Route
@@ -102,17 +104,60 @@ class SourceCurvePieces:
         return height.reshape(at.shape),gradient.reshape(at.shape+(2,))
 
 
+class _LeadKnots:
+    """Ordered map seams shared only within an immutable source assembly."""
+    def __init__(self, knots, anchors):
+        self.knots = sorted(knots)
+        self.anchors = sorted(enumerate(anchors), key=lambda item: item[1][0])
+        self.positions = [record[0] for _, record in self.anchors]
+
+    def interval(self, first, last):
+        knots = self.knots[bisect_right(self.knots, first):bisect_left(self.knots, last)]
+        anchors = self.anchors[bisect_left(self.positions, first):bisect_right(self.positions, last)]
+        # Restore declaration order even when two distinct positions round
+        # to the same local knot. The last declared station wins.
+        return knots, (record for _, record in sorted(anchors))
+
+
 class SourceOffsetRule:
     corner_fragment=False
     source_anchor=True
 
-    def __init__(self,context,curve,first,last):
+    def __init__(self,context,curve,first,last,*,lead_maps=None):
         self.context,self.curve=context,curve
         self.first,self.last=float(first),float(last)
         self.q=2.*(curve.offset-curve.approach.offset)/curve.approach.width
         if not 0.<=first<last<=1.+1e-9 or abs(abs(self.q)-1.)>1e-8:
             raise ValueError('Source offset rule needs a finite actual native bank')
         parameters=np.asarray(curve.parameters);cumulative=np.asarray(curve.cumulative)
+        approach = curve.approach
+        path = approach.path
+        self.native=(type(path) in (Path,Route) and not hasattr(approach,'field')
+                     and not getattr(path,'mouth_piece',None)
+                     and not getattr(path,'absorbed_sites',()))
+        self.paired_domain = self.transition_domain = None
+        key = None
+        if (lead_maps is not None and self.native and parameters.dtype == cumulative.dtype == np.float64
+                and parameters.ndim == cumulative.ndim == 1 and len(parameters) == len(cumulative) <= 4096):
+            key = (id(approach), id(path), id(approach.profile), approach.end, approach.width,
+                   approach.offset, curve.offset, curve.length, parameters.tobytes(), cumulative.tobytes())
+        if key is not None and key in lead_maps:
+            knots, station_knots = lead_maps[key].interval(first, last)
+        else:
+            knots, station_knots = self._prepare(parameters, cumulative)
+            if key is not None and len(lead_maps) < 8 and len(station_knots) <= 4096:
+                lead_maps[key] = _LeadKnots(knots, station_knots)
+        self._breaks=tuple(sorted({float((value-first)/(last-first)) for value in knots if first<value<last}))
+        self.ends=np.array((*self._breaks,1.))
+        start, end = self._stations((0., 1.))
+        self._station_anchors = {0.: float(start), 1.: float(end)}
+        for value,station in station_knots:
+            if value==first:self._station_anchors[0.]=station
+            if value==last:self._station_anchors[1.]=station
+            if first<value<last:self._station_anchors[float((value-first)/(last-first))]=station
+
+    def _prepare(self, parameters, cumulative):
+        curve = self.curve
         if (len(parameters)!=len(cumulative) or len(parameters)<2 or cumulative[0]!=0.
                 or np.any(np.diff(cumulative)<=0.)
                 or not (np.all(np.diff(parameters)>0.) or np.all(np.diff(parameters)<0.))):
@@ -121,12 +166,10 @@ class SourceOffsetRule:
         station_knots=[(float(value/curve.length),float(station))
                        for value,station in zip(cumulative,parameters)]
         path=curve.approach.path
-        self.native=(type(path) in (Path,Route) and not hasattr(curve.approach,'field')
-                     and not getattr(path,'mouth_piece',None)
-                     and not getattr(path,'absorbed_sites',()))
         stations=[]
-        from .paired_source_jet_domains import PairedSourceJetDomain
-        self.paired_domain = None if self.native else PairedSourceJetDomain.create(context, curve.approach)
+        if not self.native:
+            from .paired_source_jet_domains import PairedSourceJetDomain
+            self.paired_domain = PairedSourceJetDomain.create(self.context, curve.approach)
         if self.native:
             if type(path) is Route:
                 for index,piece in enumerate(path.pieces):
@@ -137,6 +180,11 @@ class SourceOffsetRule:
                 stations.extend(values if curve.approach.end==0 else path.length-values)
         elif self.paired_domain is not None:
             stations.extend(self.paired_domain.outward_knots())
+        else:
+            from .transition_jet_domains import TransitionJetDomain
+            self.transition_domain = TransitionJetDomain.create(self.context, curve.approach)
+            if self.transition_domain is not None:
+                stations.extend(self.transition_domain.outward_knots())
         low,high=sorted((float(parameters[0]),float(parameters[-1])))
         for station in stations:
             if low<station<high:
@@ -145,13 +193,7 @@ class SourceOffsetRule:
                 knots.append(value);station_knots.append((value,float(station)))
         # These are the curve definition's own map seams, not the native
         # Path's adaptive integration lookup entries.
-        self._breaks=tuple(sorted({float((value-first)/(last-first)) for value in knots if first<value<last}))
-        self.ends=np.array((*self._breaks,1.))
-        self._station_anchors={0.:float(self._stations(0.)),1.:float(self._stations(1.))}
-        for value,station in station_knots:
-            if value==first:self._station_anchors[0.]=station
-            if value==last:self._station_anchors[1.]=station
-            if first<value<last:self._station_anchors[float((value-first)/(last-first))]=station
+        return knots, station_knots
 
     def polynomial_breaks(self):return self._breaks
 
@@ -160,9 +202,12 @@ class SourceOffsetRule:
                          self.curve.cumulative,self.curve.parameters)
 
     def _gradient(self,station,interval):
-        from .source_curb_conditions import _native_gradient
+        from .native_curb_rules import _native_gradient
         approach=self.curve.approach;path=approach.path
         if not self.native:
+            transition = getattr(self, 'transition_domain', None)
+            if transition is not None:
+                return transition.gradient(station, self.q, interval)
             paired = getattr(self, 'paired_domain', None)
             if paired is not None and min(interval) >= 0. and max(interval) <= approach.length:
                 return paired.gradient(station, self.q, interval)

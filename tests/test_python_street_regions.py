@@ -11,6 +11,19 @@ def box(identity, x0, y0, x1, y1):
 
 
 class PythonRegionUnionTests(unittest.TestCase):
+    def test_isolated_loop_preserves_first_welded_coordinates_and_provenance(self):
+        t = np.linspace(0., 2.*np.pi, 43, endpoint=False)
+        ring = Region(Key('intersection', 7), np.stack((np.cos(t), np.sin(t)), axis=1))
+        with patch.object(RegionUnion, '_ordinary_steps', side_effect=AssertionError):
+            fast, = RegionUnion().build((ring,))
+        with patch('tested_python_streets.regions._isolated_loop', return_value=None):
+            reference, = RegionUnion().build((ring,))
+        self.assertEqual(fast.xy.tobytes(), reference.xy.tobytes())
+        self.assertEqual(fast.spans, reference.spans)
+        self.assertFalse(fast.xy.flags.writeable)
+        from tested_python_streets.regions import _isolated_loop
+        self.assertIsNone(_isolated_loop(ring, .001))
+
     def test_indexed_union_preserves_owner_ties_and_clipped_edge_parameters(self):
         from tested_python_streets.prepared_source_classifier import SourceProofClassifier
         from tested_python_streets.regions import _classify

@@ -22,7 +22,11 @@ class Grid:
 
 
 class PatternLibrary:
-    def __init__(self, max_bytes=8 * 1024 * 1024):
+    # Numerical replay only. A fresh library is used for each variant.
+    experimental_scaled_rim = False
+
+    def __init__(self, max_bytes=8 * 1024 * 1024, *, experimental_flat_tees=False):
+        self.experimental_flat_tees = experimental_flat_tees
         self.max_bytes = max_bytes
         self.bytes = self.hits = self.misses = 0
         self._cache = OrderedDict()
@@ -73,6 +77,14 @@ class PatternLibrary:
             return self._cache[key]
         self.misses += 1
         return None
+
+    def ring_disk(self, n, depth):
+        key = ('ring_disk', 1, n, depth)
+        cached = self._lookup(key)
+        if cached is not None:
+            return cached
+        from .ring_disk import pattern
+        return self._remember(key, pattern(n, depth))
 
     def strip(self, rows, first, last):
         """Direct quad strip with independently sampled end profiles.
@@ -236,70 +248,68 @@ class PatternLibrary:
         saved = self._lookup(key)
         if saved is not None:
             return saved
-        base = self.grid(min(bottom, top), min(left, right))
-        points, faces = list(base.uv.copy()), list(map(tuple, base.quads))
-        owners = {}
-        # Lengths never change while an edge is alive. The insertion ticket
-        # reproduces dict/max's first-edge tie break, including remove/reinsert.
-        # Dead heap entries are discarded lazily; no boundary-wide scan is
-        # needed for every requested pair of extra samples.
-        heaps, tickets, sequence = [[], [], [], []], {}, 0
+        m, n = min(bottom, top), min(left, right)
+        base = self.grid(m, n)
+        splits = (abs(bottom - top) + abs(right - left)) // 2
+        v, f = len(base.uv), len(base.quads)
+        points = np.empty((v + 4 * splits, 2))
+        faces = np.empty((f + 3 * splits, 4), dtype=np.int32)
+        points[:v], faces[:f] = base.uv, base.quads
+        owners, heaps, sequence = {}, [[], [], [], []], 0
 
-        def side_of(a, b):
-            if a[1] == b[1] == 0.:
-                return 0
-            if a[0] == b[0] == 1.:
-                return 1
-            if a[1] == b[1] == 1.:
-                return 2
-            if a[0] == b[0] == 0.:
-                return 3
-            return None
-
-        def record(fi):
+        def record(a, b, side, owner):
             nonlocal sequence
-            face = faces[fi]
-            for a, b in zip(face, (*face[1:], face[0])):
-                side = side_of(points[a], points[b])
-                if side is not None:
-                    edge = tuple(sorted((a, b)))
-                    if edge not in owners:
-                        tickets[edge] = sequence
-                        length = float(np.linalg.norm(points[edge[1]] - points[edge[0]]))
-                        heapq.heappush(heaps[side], (-length, sequence, edge))
-                        sequence += 1
-                    owners[edge] = (side, fi)
+            edge = (a, b) if a < b else (b, a)
+            axis = side % 2
+            length = abs(points[a, axis] - points[b, axis])
+            heapq.heappush(heaps[side], (-length, sequence, edge))
+            owners[edge] = (side, sequence, owner)
+            sequence += 1
 
-        for fi in range(len(faces)):
-            record(fi)
+        # Visit just the perimeter in the same order per side as a full
+        # row-major face scan. Insertion tickets break equal-length ties.
+        for i in range(m):
+            a = i * (n + 1)
+            record(a, a + n + 1, 0, i * n)
+            record(a + n, a + 2*n + 1, 2, i * n + n - 1)
+        for j in range(n):
+            a = m * (n + 1) + j
+            record(a, a + 1, 1, (m - 1) * n + j)
+            record(j, j + 1, 3, j)
+
         for side, target in enumerate(counts):
-            current = sum(s == side for s, fi in owners.values())
+            current = m if side % 2 == 0 else n
             for _ in range((target - current) // 2):
                 while True:
                     _, ticket, edge = heapq.heappop(heaps[side])
-                    if tickets.get(edge) == ticket:
+                    item = owners.get(edge)
+                    if item and item[1] == ticket:
                         break
-                owner = owners[edge][1]
-                face = faces[owner]
-                for x, y in zip(face, (*face[1:], face[0])):
-                    removed = tuple(sorted((x, y)))
-                    owners.pop(removed, None)
-                    tickets.pop(removed, None)
-                at = next(i for i in range(4) if tuple(sorted((face[i], face[(i + 1) % 4]))) == edge)
+                owner = owners.pop(edge)[2]
+                face = tuple(map(int, faces[owner]))
+                at = face.index(edge[0])
+                if face[(at + 1) % 4] != edge[1]:
+                    at = (at - 1) % 4
                 a0, a3, b1, b0 = face[at:] + face[:at]
-                a1, a2 = len(points), len(points) + 1
-                points.extend(((2. * points[a0] + points[a3]) / 3., (points[a0] + 2. * points[a3]) / 3.))
-                p, q = len(points), len(points) + 1
-                points.extend((.5 * (points[a1] + (2. * points[b0] + points[b1]) / 3.),
-                               .5 * (points[a2] + (points[b0] + 2. * points[b1]) / 3.)))
-                added = ((a0, a1, p, b0), (a1, a2, q, p),
-                         (a2, a3, b1, q), (p, q, b1, b0))
-                indices = (owner, len(faces), len(faces) + 1, len(faces) + 2)
-                faces[owner] = added[0]
-                faces.extend(added[1:])
-                for fi in indices:
-                    record(fi)
-        result = Grid(np.asarray(points), np.asarray(faces, dtype=np.int32), max(bottom, top), max(left, right))
+                a1, a2, p, q = v, v + 1, v + 2, v + 3
+                points[a1] = (2. * points[a0] + points[a3]) / 3.
+                points[a2] = (points[a0] + 2. * points[a3]) / 3.
+                points[p] = .5 * (points[a1] + (2. * points[b0] + points[b1]) / 3.)
+                points[q] = .5 * (points[a2] + (points[b0] + 2. * points[b1]) / 3.)
+                faces[owner] = (a0, a1, p, b0)
+                faces[f:f+3] = ((a1, a2, q, p), (a2, a3, b1, q), (p, q, b1, b0))
+                record(a0, a1, side, owner)
+                record(a1, a2, side, f)
+                record(a2, a3, side, f + 1)
+                # Reassign every surviving exterior edge of this face,
+                # including the opposite edge on single-cell-wide strips.
+                for x, y, child in ((b0, a0, owner), (a3, b1, f + 1), (b1, b0, f + 2)):
+                    previous = owners.pop((x, y) if x < y else (y, x), None)
+                    if previous:
+                        record(x, y, previous[0], child)
+                f += 3
+                v += 4
+        result = Grid(points, faces, max(bottom, top), max(left, right))
         self._positive(result)
         return self._remember(key, result)
 

@@ -1,5 +1,6 @@
 """Long grass separators with exact pavement-adjacent boundary samples."""
 import numpy as np
+from .updates import drain_steps
 from .four_side_charts import FourSidedQuadChart, quality
 from .hole_banded_chart import _Bands, audit
 from .mesh import Mesh, publication_coordinates
@@ -21,16 +22,23 @@ def _qualified(mesh):
 
 
 def _correct(mesh, max_cells):
+    return drain_steps(_correct_steps(mesh, max_cells))
+
+
+def _correct_steps(mesh, max_cells):
     return QuadShapeCorrection(max_iterations=1000, max_cells=max_cells,
-        minimum_sine=1e-6, target_sine=1e-5).improve(mesh)
+        minimum_sine=1e-6, target_sine=1e-5).improve_steps(mesh)
 
 
 class _GrassLayered(LayeredQuadChart):
     def build(self, boundary):
+        return drain_steps(self.build_steps(boundary))
+
+    def build_steps(self, boundary):
         try:
-            return super().build(boundary)
+            return (yield from super().build_steps(boundary))
         except QuadChartQualityError as previous:
-            candidate, correction = _correct(previous.result.mesh, self.max_cells)
+            candidate, correction = yield from _correct_steps(previous.result.mesh, self.max_cells)
             if not _qualified(candidate):
                 raise ValueError('Fixed-rim grass band still needs another positive chart') from previous
             return ChartResult(candidate, dict(previous.result.metadata,
@@ -39,10 +47,14 @@ class _GrassLayered(LayeredQuadChart):
 
 class _GrassFour(FourSidedQuadChart):
     def build(self, boundary):
+        return drain_steps(self.build_steps(boundary))
+
+    def build_steps(self, boundary):
         seeds = []
         options = self.corners(boundary, include_smooth_corners=True,
             minimum_polygon_sine=.001, minimum_corner_angle=.001)
         for score, corners in options[:24]:
+            yield None
             initial = None
             try:
                 initial, counts = self.map(boundary, corners)
@@ -61,8 +73,8 @@ class _GrassFour(FourSidedQuadChart):
                 seeds.append((report['maximum_edge_ratio'], initial, counts, dict(atlas_corners=corners)))
         for ratio, initial, counts, construction in sorted(seeds, key=lambda item: item[0])[:4]:
             for power in (1, 2):
-                candidate, energy = FixedRimQuality(iterations=500, power=power).improve(initial)
-                candidate, correction = _correct(candidate, self.max_cells)
+                candidate, energy = yield from FixedRimQuality(iterations=500, power=power).improve_steps(initial)
+                candidate, correction = yield from _correct_steps(candidate, self.max_cells)
                 if _qualified(candidate):
                     return ChartResult(candidate, dict(construction,
                         construction='fixed-rim positive grass band', quality=quality(candidate),
@@ -88,12 +100,15 @@ class BandedSeparatorChart(PartitionedSeparatorChart):
             ('positive-grass-four', _GrassFour(self.patterns, max_cells=remaining)))
 
     def build(self, boundary):
+        return drain_steps(BandedSeparatorChart.build_steps(self, boundary))
+
+    def build_steps(self, boundary):
         boundary = np.asarray(boundary, dtype=float)
         if (boundary.ndim != 2 or boundary.shape[1] != 2 or not 4 <= len(boundary) <= 8192
                 or len(boundary) % 2 or not np.isfinite(boundary).all()
                 or signed_area(boundary) <= 0. or not 4 <= self.max_cells <= 50000):
             raise ValueError('Invalid bounded fixed-rim separator inputs')
-        result = super().build(boundary)
+        result = yield from super().build_steps(boundary)
         result.mesh.seams = {0: np.arange(len(boundary), dtype=np.int32)}
         certificate = audit(result.mesh, boundary)
         if certificate['added_boundary_samples'] or not np.array_equal(result.mesh.xyz[:len(boundary), :2], boundary):

@@ -1,4 +1,5 @@
 """Local pavement charts retaining the exact existing grass/ridge interface."""
+from .updates import drain_steps
 import math
 import numpy as np
 from .bundle_angular_curves import RayCurb
@@ -69,6 +70,9 @@ class AngularRoadTiles:
         return result
 
     def build(self, outer, seam, name, *, fit_cuts=False):
+        return drain_steps(self.build_steps(outer, seam, name, fit_cuts=fit_cuts))
+
+    def build_steps(self, outer, seam, name, *, fit_cuts=False):
         physical,kinds,keys = outer
         shared,shared_keys = seam
         curb_edges = [i for i,kind in enumerate(kinds) if kind[0]=='outer']
@@ -113,7 +117,7 @@ class AngularRoadTiles:
             local_seam = shared[a:b+1],shared_keys[a:b+1]
             local_name = name+'/local '+str(tile)
             boundary = self.builder.balanced_physical((boundary,roles,addresses),local_seam,local_name)
-            mesh,addresses,report = self.builder._mapped_single(self.frame,self.field,boundary,local_seam,local_name)
+            mesh,addresses,report = yield from self.builder._mapped_single_steps(self.frame,self.field,boundary,local_seam,local_name)
             if len(assembly.quads)+len(mesh.quads)>self.builder.max_cells:
                 raise ValueError('Local road body exceeds its complete cell budget')
             assembly.add(mesh.xyz,mesh.quads,addresses)

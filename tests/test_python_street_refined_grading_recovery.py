@@ -61,12 +61,32 @@ class RefinedGradingRecoveryTests(unittest.TestCase):
         self.assertLessEqual(report['refined_energy_recovery']['stored_quality']['maximum_edge_ratio'],8.)
         self.assertGreaterEqual(report['refined_energy_recovery']['stored_quality']['minimum_corner_sine'],.03)
 
+    def test_failed_first_correction_dispatches_bounded_energy_recovery(self):
+        from tested_python_streets.quality_correction import QuadShapeCorrection
+        mesh=distorted_grid()
+        refs=dict.fromkeys(mesh.seams[0])
+        class Field:
+            datum=0.;ceiling=.08;metadata={}
+            def __call__(self,xy):return np.zeros(len(xy))
+        original=QuadShapeCorrection.improve_steps
+        def decline_first(self, candidate, *, fixed_vertices=None):
+            if fixed_vertices is None:
+                return candidate, dict(qualified=False)
+            return (yield from original(self, candidate, fixed_vertices=fixed_vertices))
+        with patch.object(QuadShapeCorrection, 'improve_steps', decline_first):
+            result,_,details=CompoundSurfaceBuilder(PatternLibrary()).correct_refined_grading(
+                mesh,Field(),refs,[],.1,100)
+        repair=details['planar']['refined_energy_recovery']
+        self.assertFalse(repair['previous_correction']['qualified'])
+        self.assertEqual(repair['energy_iterations'],500)
+        np.testing.assert_array_equal(result.xyz[mesh.seams[0]],mesh.xyz[mesh.seams[0]])
+
     def test_actual_five_arm_controls_pass_complete_height_and_boundary_guards(self):
         context,group=fixture();before=context.network.to_dict()
         result=CompoundSurfaceBuilder(context.patterns).build(group,context)
-        repair=result.metadata['refined_grading']['planar']['refined_energy_recovery']
-        self.assertFalse(repair['previous_correction']['qualified'])
-        self.assertEqual(repair['energy_iterations'],500)
+        planar=result.metadata['refined_grading']['planar']
+        self.assertTrue(planar['qualified'])
+        self.assertTrue(planar['exact_fixed_rim'])
         self.assertEqual(context.network.to_dict(),before)
         prepared=result.chart.partition.group
         conditions=[BoundaryConditions().build(prepared,loop,{f.region.owner:f.layout for f in prepared.footprints})

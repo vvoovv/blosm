@@ -22,6 +22,25 @@ from ....progressive.core import YieldToUI
 from ....progressive.ownership import alive
 
 
+def component_steps(network, progressive):
+    """Try one independent road first, retaining canonical component numbers."""
+    numbered = enumerate(components(network))
+    if progressive:
+        waiting = []
+        for payload in numbered:
+            number, part = payload
+            if len(part.sections) == 1 and not (part.intersections or part.connections or part.bundles):
+                yield payload
+                break
+            waiting.append(payload)
+            # Keep lookahead cooperative and bounded on larger extracts.
+            if len(waiting) == 8:
+                break
+            yield None
+        yield from waiting
+    yield from numbered
+
+
 class PythonStreetRenderer(StreetRenderBackend):
     def __init__(self, app, *, design=None, features=None, asset_loader=None):
         self.app = app
@@ -133,9 +152,13 @@ class PythonStreetRenderer(StreetRenderBackend):
                 session.validate()
                 if not alive(collection) or not self._linked(session.scene.collection, collection):
                     raise StreetInputChanged('The street import collection was deleted or unlinked')
-        results = []
+        results_by_number = {}
         support = ClippedApproachSupport(physical, snapshot.clipped_source_context)
-        for number, network in enumerate(components(adaptation.network)):
+        for item in component_steps(adaptation.network, session is not None and session.progressive):
+            if item is None:
+                yield None
+                continue
+            number, network = item
             progress(f'Preparing street component {number + 1}: boundary support')
             yield YieldToUI() if session is not None else None
             preparation = yield from support.prepare_steps(network, on_progress=progress)
@@ -177,9 +200,10 @@ class PythonStreetRenderer(StreetRenderBackend):
                     controller['st_py_error'] = str(exc)
                 if session is not None:
                     session.report({'ERROR'}, 'Street component %s: %s' % (number + 1, exc))
-            results.append(result)
+            results_by_number[number] = result
             if session is not None:
                 validate()
+                results = [results_by_number[i] for i in sorted(results_by_number)]
                 call(lambda: self._write_report(snapshot, adaptation, collection, results, start, complete=False))
                 session._write_origin()
                 session.ownership.accept()
@@ -190,6 +214,7 @@ class PythonStreetRenderer(StreetRenderBackend):
                     if session.first_result is None:
                         session.first_result = time.monotonic() - session.started
                 yield YieldToUI()
+        results = [results_by_number[i] for i in sorted(results_by_number)]
         context = call(lambda: self._write_report(snapshot, adaptation, collection, results, start, complete=True))
         report = context.report
         text = context.text

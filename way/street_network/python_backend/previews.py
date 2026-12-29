@@ -92,7 +92,7 @@ class PendingPreviews:
             raise ValueError('Repeated pending street product: ' + key.text())
         mesh = apply_mapping(product.mesh, PlanarMapping())
         stored = Mesh(publication_coordinates(mesh.xyz, self.scale, physical=True), mesh.quads)
-        stored.validate()
+        stored.validate_published(key)
         data = self.writer._mesh(key.text(), mesh, self.scale, ownership=self.ownership)
         obj = self.ownership.own('objects', bpy.data.objects.new(key.text(), data))
         self.objects[key], self.meshes[key] = obj, data

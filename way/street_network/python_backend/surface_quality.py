@@ -1,4 +1,5 @@
 """Fixed-boundary planar grading followed by authoritative surface evaluation."""
+from .updates import drain_steps
 import math
 import numpy as np
 from .mesh import Mesh
@@ -17,13 +18,17 @@ class ProfiledQuadCorrection:
 
     def improve(self, mesh, height_field, *, fixed_vertices=(), datum, ceiling,
                 exaggeration, maximum_slope):
+        return drain_steps(self.improve_steps(mesh, height_field, fixed_vertices=fixed_vertices, datum=datum, ceiling=ceiling, exaggeration=exaggeration, maximum_slope=maximum_slope))
+
+    def improve_steps(self, mesh, height_field, *, fixed_vertices=(), datum, ceiling,
+                exaggeration, maximum_slope):
         if (not callable(height_field) or not all(math.isfinite(v) for v in
                 (datum, ceiling, exaggeration, maximum_slope)) or ceiling < datum
                 or exaggeration < 0. or maximum_slope <= 0.):
             raise ValueError('Profiled quad correction needs a finite height envelope and slope limit')
         xyz = mesh.xyz.copy()
         xyz[:, 2] = 0.
-        candidate, details = self.planar.improve(Mesh(xyz, mesh.quads, mesh.material, dict(mesh.seams)),
+        candidate, details = yield from self.planar.improve_steps(Mesh(xyz, mesh.quads, mesh.material, dict(mesh.seams)),
                                                 fixed_vertices=fixed_vertices)
         if not details['qualified']:
             raise ValueError('Profiled quad correction cannot meet its unchanged planar quality limits')
@@ -58,6 +63,10 @@ class ProfiledSlopeCorrection:
 
     def improve(self, mesh, height_field, *, datum, ceiling, maximum_slope,
                 longitudinal_bound, maximum_longitudinal_slope):
+        return drain_steps(self.improve_steps(mesh, height_field, datum=datum, ceiling=ceiling, maximum_slope=maximum_slope, longitudinal_bound=longitudinal_bound, maximum_longitudinal_slope=maximum_longitudinal_slope))
+
+    def improve_steps(self, mesh, height_field, *, datum, ceiling, maximum_slope,
+                longitudinal_bound, maximum_longitudinal_slope):
         if (not callable(height_field) or not callable(longitudinal_bound)
                 or not all(math.isfinite(v) for v in
                     (datum, ceiling, maximum_slope, maximum_longitudinal_slope))
@@ -79,9 +88,9 @@ class ProfiledSlopeCorrection:
         flat[:, 2] = 0.
         failures = []
         for minimum, target in ((.15, .2), (.3, .4)):
-            candidate, shape = QuadShapeCorrection(max_cells=self.max_cells,
+            candidate, shape = yield from QuadShapeCorrection(max_cells=self.max_cells,
                 max_iterations=self.max_iterations, minimum_sine=minimum,
-                target_sine=target).improve(Mesh(flat.copy(), mesh.quads, mesh.material, dict(mesh.seams)))
+                target_sine=target).improve_steps(Mesh(flat.copy(), mesh.quads, mesh.material, dict(mesh.seams)))
             heights = np.asarray(height_field(candidate.xyz[:, :2]), dtype=float)
             if heights.shape != (len(candidate.xyz),) or not np.all(np.isfinite(heights)):
                 raise ValueError('Profile slope correction received invalid field heights')

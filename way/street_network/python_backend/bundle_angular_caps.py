@@ -1,4 +1,5 @@
 """Local physical patches with radial quad grading and fixed profiles."""
+from .updates import drain_steps
 import numpy as np
 from .mesh import Mesh
 from .quad_charts import LayeredQuadChart
@@ -12,6 +13,9 @@ class LayeredAngularPatch:
         self.builder, self.frame, self.field = builder, frame, field
 
     def build(self, outer, seam, name):
+        return drain_steps(self.build_steps(outer, seam, name))
+
+    def build_steps(self, outer, seam, name):
         physical, kinds, boundary_keys = outer
         shared, shared_keys = seam
         if (np.linalg.norm(physical[0]-shared[0]) > 1e-8
@@ -31,18 +35,18 @@ class LayeredAngularPatch:
         values[0] = values[len(physical)-1] = self.field.ceiling
         if signed_area(rim) < 0.:
             rim, keys, values = rim[::-1].copy(), keys[::-1], values[::-1].copy()
-        chart = LayeredQuadChart(self.builder.patterns, spacing=self.builder.spacing,
-            max_cells=self.builder.max_cells, quality_iterations=100).build(
+        chart = yield from LayeredQuadChart(self.builder.patterns, spacing=self.builder.spacing,
+            max_cells=self.builder.max_cells, quality_iterations=100).build_steps(
                 self.frame.local(rim), require_quality=False)
         xy = self.frame.world(chart.mesh.xyz[:, :2])
         xy[:len(rim)] = rim
         heights = self.field.values(xy)
         heights[:len(rim)] = values
         mesh = Mesh(np.c_[xy, heights], chart.mesh.quads)
-        mesh, grading = ProfiledQuadCorrection(max_cells=self.builder.max_cells,
-            max_iterations=500).improve(mesh, self.field.values, datum=self.field.datum,
+        mesh, grading = yield from ProfiledQuadCorrection(max_cells=self.builder.max_cells,
+            max_iterations=500).improve_steps(mesh, self.field.values, datum=self.field.datum,
                 ceiling=self.field.ceiling, exaggeration=1., maximum_slope=self.builder.maximum_slope)
-        mesh, slopes = ProfiledSlopeCorrection(max_cells=self.builder.max_cells).improve(
+        mesh, slopes = yield from ProfiledSlopeCorrection(max_cells=self.builder.max_cells).improve_steps(
             mesh, self.field.values, datum=self.field.datum, ceiling=self.field.ceiling,
             maximum_slope=self.builder.maximum_slope, longitudinal_bound=self.frame.longitudinal_bound,
             maximum_longitudinal_slope=self.builder.maximum_longitudinal_slope)

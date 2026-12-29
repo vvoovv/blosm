@@ -2,8 +2,9 @@
 
 This module changes sampling of prepared one-sided source unions only. Source
 Paths, analytical local curbs, physical profiles and original hole tips remain
-authoritative. Callers must try their existing chart first and opt in only
-after a typed grading rejection; there is no discovery or publication hook.
+authoritative. Ordinary charts retry after a typed grading rejection.
+A speculative product may also use this ledger for repeated grading
+conflicts on both rims. It must retain the ordinary route on failure.
 """
 from copy import copy
 from dataclasses import replace

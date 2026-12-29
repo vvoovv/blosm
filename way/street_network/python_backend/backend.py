@@ -29,8 +29,9 @@ def register_feature(name, factory):
 class PythonMeshBackend:
     name = 'python'
 
-    def __init__(self, settings, providers=None, *, feature_names=None):
-        self.patterns = PatternLibrary(settings.pattern_cache_bytes)
+    def __init__(self, settings, providers=None, *, feature_names=None, experimental_flat_tees=False):
+        # Numerical trials only, before terrain deformation or custom UV policies.
+        self.patterns = PatternLibrary(settings.pattern_cache_bytes, experimental_flat_tees=experimental_flat_tees)
         from .terrain.cache import TerrainConstraintCache
         self.terrain_constraints = TerrainConstraintCache()
         self.feature_names = tuple(DEFAULT_FEATURES if feature_names is None else feature_names)
@@ -63,6 +64,8 @@ class PythonMeshBackend:
         missing = {key.kind for key in network.records()} - supported
         if missing:
             raise ValueError('No registered numerical provider supports: ' + ', '.join(sorted(missing)))
+        from .bundle_scope import aligned_network
+        network, alignments = aligned_network(network)
         self.patterns.set_budget(network.settings.pattern_cache_bytes)
         prepared = yield from progress.forward(self.updates.prepare_steps(
             network, force=force, on_progress=on_progress, emit_products=emit_products,
@@ -74,6 +77,8 @@ class PythonMeshBackend:
         from .uv import DEFAULT_UV_MAP, PlanarMapping, apply_mapping
         uv_seconds = 0.
         products = dict(prepared.products)
+        if alignments:
+            prepared.timings['bundle_alignments'] = alignments
         lineage = {bundle.key: bundle for bundle in network.bundles if bundle.source_bundle_id is not None}
         yield from progress.checkpoint('Checking street UV maps')
         for index, (key, part) in enumerate(products.items(), 1):

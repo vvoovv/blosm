@@ -1,9 +1,12 @@
 """Shared physical junction ownership before per-feature surface dispatch."""
 from dataclasses import dataclass, field, replace
 import numpy as np
-from .compounds import CompoundGroup, CompoundPlanner, rim_label, sample_footprint
+from .compounds import incomplete_ports, CompoundGroup, CompoundPlanner, rim_label, sample_footprint
 from .compound_surfaces import CompoundSurfaceBuilder
-from .conditions import BoundaryConditions
+from .direct_quad_layout import (CurbSamplingProbe, dense_band_steps, early_candidates, early_policy,
+                                 graded_band_steps, split_prefix_steps)
+from .conditions import BoundaryConditions, edge_height
+from .local_prefix import eligible as long_prefix, local_prefix_steps
 from .mesh import Assembler
 from .model import Key
 from .providers import Part
@@ -27,7 +30,7 @@ SURFACES_READY = Key('junction_surfaces_ready', 0)
 # Projected ownership signatures intentionally omit the global plan digest.
 # Keep its source-sampling epoch when retaining otherwise unchanged inputs.
 SOURCE_SAMPLING_POLICY = '4-complete-future-grids-with-local-curvature-bounds'
-SOURCE_HEIGHT_POLICY = '8-retained-crossfall-and-disjoint-paired-cores'
+SOURCE_HEIGHT_POLICY = '15-visible-native-leads'
 
 
 class CurbChainUnavailable(ValueError):
@@ -58,6 +61,9 @@ def bundle_signature(context,group):
     ids.update(getattr(layout,'source_cycle_proofs',{}))
     from .bundle_merged_entrances import preparation_key
     result=[]
+    crossing = getattr(layout, 'divided_crossing', None)
+    if crossing is not None:
+        result.append(('divided crossing', crossing.report()))
     if getattr(layout,'shared_bank_signature',()):
         result.append(('shared native bank sampling',layout.shared_bank_signature))
     if getattr(layout, 'shallow_bank_fillet', None):
@@ -164,6 +170,8 @@ def resolved_footprint(context, site):
     if group is not None and group.physical_layout is not None:
         return group.physical_layout
     footprint = context[footprint_key(site)]
+    from .intersections import JunctionLayout
+    if type(footprint) is JunctionLayout:return footprint
     from .compound_preparation import DeferredCompoundFootprint
     if isinstance(footprint, DeferredCompoundFootprint):
         raise ValueError('Deferred junction footprint was consumed before physical ownership resolved it')
@@ -182,6 +190,11 @@ class OwnershipPlan:
 
     @classmethod
     def build_steps(cls, context, junctions):
+        from .paths import planning_frame_steps
+        return (yield from planning_frame_steps(cls._plan_steps(context, junctions)))
+
+    @classmethod
+    def _plan_steps(cls, context, junctions):
         layouts = {j.key: context[footprint_key(j.key)] for j in junctions}
         from .bundle_merged_entrances import preparation_key
         prepared = tuple(context.products.get(preparation_key(bundle)) for bundle in context.network.bundles)
@@ -191,32 +204,48 @@ class OwnershipPlan:
         merged_groups += finite_scope_groups(context, layouts)
         from .finite_free_caps import groups as finite_free_cap_groups
         merged_groups += finite_free_cap_groups(context, layouts)
-        from .finite_scope_compounds import compose as compose_finite_scopes
-        merged_groups = compose_finite_scopes(context,junctions,layouts,merged_groups)
+        if any(getattr(group.physical_layout, 'finite_scope_ports', ()) for group in merged_groups):
+            from .finite_scope_compounds import compose_steps as compose_finite_scopes
+            merged_groups = yield from compose_finite_scopes(context,junctions,layouts,merged_groups)
         merged_sites = {site for group in merged_groups for site in group.members}
         ordinary = {key: layout for key, layout in layouts.items() if key not in merged_sites}
+        from .intersections import JunctionLayout
+        simple = (not merged_groups and all(spec is None for spec in prepared) and len(ordinary)<=64
+                  and all(type(layout) is JunctionLayout and not layout.absorbed_transitions
+                          and not any(getattr(a.path, 'deferred_profile_reserve', None) is not None
+                                      for a in layout.approaches) for layout in ordinary.values())
+                  and not any(j.crossing_origin is not None for j in junctions))
+        if simple:
+            groups = yield from CompoundPlanner().build_steps(ordinary)
+            if (yield from plain_steps(context, junctions, ordinary, groups)):
+                from .source_bank_reconciliation import validate_prepared_neighbors
+                groups = validate_prepared_neighbors(context,groups,layouts)
+                return cls(groups, {s:g for g in groups for s in g.members}, {})
         from .compound_preparation import DeferredCompoundFootprint, DeferredCompoundPlanner
-        qualified = {key:layout for key,layout in ordinary.items()
-                     if not isinstance(layout,DeferredCompoundFootprint)}
-        groups = CompoundPlanner().build(qualified)
+        if not simple:
+            qualified = {key:layout for key,layout in ordinary.items()
+                         if not isinstance(layout,DeferredCompoundFootprint)}
+            groups = yield from CompoundPlanner().build_steps(qualified)
         yield
-        from .compound_port_fragments import normalize as normalize_fragments
-        groups = tuple(normalize_fragments(context,group) for group in groups)
-        groups = yield from DeferredCompoundPlanner(context,junctions,ordinary).build_steps(groups)
+        from .compound_port_fragments import normalize_steps
+        normalized = []
+        for group in groups:
+            yield
+            normalized.append((yield from normalize_steps(context, group)))
+        deferred = DeferredCompoundPlanner(context, junctions, ordinary)
+        groups = yield from deferred.build_steps(normalized)
         yield
         from .compound_ports import CompoundPortPlanner
         planner = CompoundPortPlanner(context, junctions, ordinary)
-        groups = tuple(planner.build(group) if group.physical_layout is None else group for group in groups)+merged_groups
-        from .source_companions import prepare as prepare_source_companions
-        groups, bundle_sources = prepare_source_companions(context, groups,
-            prepared_bundle_ids=(spec.bundle_id for spec in prepared if spec is not None))
-        from .coupled_source_owners import prepare_steps as prepare_coupled_source_owners
-        groups = yield from prepare_coupled_source_owners(context, junctions, layouts, groups,
-            excluded_bundle_ids=(*bundle_sources,
-                *(spec.bundle_id for spec in prepared if spec is not None)))
-        from .ordinary_mouth_clearance import finalize_steps
-        yield
-        groups = yield from finalize_steps(context, junctions, layouts, groups)
+        groups = tuple(planner.build(group) if group.physical_layout is None else group for group in groups)
+        if any(j.crossing_origin is not None for j in junctions):
+            from .divided_crossing_layout import crossing_steps
+            groups = yield from crossing_steps(deferred, groups)
+        groups += merged_groups
+        from .source_pool_clearance import finish_steps
+        groups, bundle_sources = yield from finish_steps(context, junctions, layouts, groups,
+            protected_sites=merged_sites, prepared_bundle_ids=tuple(
+                spec.bundle_id for spec in prepared if spec is not None))
         from .source_bank_reconciliation import validate_prepared_neighbors
         groups = validate_prepared_neighbors(context,groups,layouts)
         planner.validate_deferred_profiles(groups)
@@ -254,8 +283,234 @@ class CompoundProduct:
     def build_steps(cls, context, owner, group, *, source_heights=False):
         if type(source_heights) is not bool:
             raise ValueError('Original source heights require an explicit Boolean policy')
+        failures = []
+        policies = ()
+        probe = None
+        if source_heights and group.physical_layout is not None:
+            spacing = context.network.settings.spacing
+            policies = early_candidates(group, spacing, early_policy(group, spacing), compact=True)
+            if long_prefix(group):
+                policies = (local_prefix_steps, *policies)
+        elif source_heights:
+            from .original_pair import candidate, pair_fan_steps
+            if candidate(group, context.network.settings.spacing):
+                policies = (pair_fan_steps,)
+            elif CurbSamplingProbe.eligible(group):
+                probe = CurbSamplingProbe()
+        for policy in (*policies, None):
+            if policy is split_prefix_steps:
+                from .direct_quad_layout import PrefixFitProbe
+                probe = PrefixFitProbe()
+                continue
+            original_width = None
+            if policy is not None:
+                from .source_exterior_sampling import contact_disk_steps
+                from .dense_island import dense_island_steps, dense_exterior_steps
+                from .tapered_islands import tapered_island_steps
+                from .island_quad_charts import inner_rim_steps
+                from .direct_quad_layout import mixed_source_steps, shared_block_steps
+                if policy in (contact_disk_steps, dense_island_steps, tapered_island_steps, dense_exterior_steps,
+                              shared_block_steps, mixed_source_steps, inner_rim_steps):
+                    # Original coverage errors are fatal, even during speculative selection.
+                    from .cycle_dimensional_retry import certify_layout_steps
+                    original_width = yield from certify_layout_steps(
+                        context, group, {claim.section_id for claim in group.claims})
+            try:
+                if (policy is None and getattr(getattr(context, 'patterns', None), 'experimental_scaled_rim', False)
+                        and not getattr(group.physical_layout, 'one_sided_source_preparation', False)):
+                    from .scaled_rim import RimTrial
+                    trial = RimTrial()
+                    product = yield from trial.retry_steps(lambda state: cls._attempt_steps(
+                        context, owner, group, source_heights, None, rim_trial=state))
+                    if trial.events:
+                        product.pavement.metadata['scaled_rim_trials'] = trial.events
+                elif probe is not None:
+                    product = yield from cls._probed_steps(context, owner, group, policy, probe, failures)
+                    if probe.accepted:
+                        original_width = None  # The split has its own source proofs.
+                elif (policy in (None, dense_band_steps, graded_band_steps, local_prefix_steps)
+                      and source_heights and group.physical_layout is not None):
+                    from .finite_scope_charts import CollarTrial
+                    trial = CollarTrial()
+                    # The ordinary route includes longitudinal recovery. Give
+                    # each alternative a fresh allowance on late rejection.
+                    product = yield from trial.run_steps(lambda: cls._attempt_steps(
+                        context, owner, group, source_heights, policy), retry=policy is None)
+                    if trial.attempts:
+                        product.pavement.metadata['fixed_rim_collar_trial'] = dict(
+                            attempts=trial.attempts, replayed=trial.replayed)
+                else:
+                    product = yield from cls._attempt_steps(context, owner, group, source_heights, policy)
+            except ValueError as exc:
+                if policy is None:
+                    raise
+                failures.append(dict(policy=policy.__name__, reason=str(exc)[:240]))
+            else:
+                if original_width is not None:
+                    product.pavement.metadata['early_contact_original_width_proof'] = original_width
+                if failures:
+                    product.pavement.metadata['early_subdivision_rejection'] = failures[-1]['reason']
+                    product.pavement.metadata['early_subdivision_failures'] = failures
+                return product
+            # Keep diagnostics, release the rejected mesh and traceback before retry.
+            yield
+
+    @classmethod
+    def _probed_steps(cls, context, owner, group, policy, probe, failures):
+        """Suspend the original construction only at a costly seed.
+
+        CollarTrial restores its context before each yield. A speculative
+        failure resumes the original producer with its own allowance intact.
+        """
+        from .finite_scope_charts import CollarTrial
+        curb = isinstance(probe, CurbSamplingProbe)
+        alternative = probe.piecewise_reflex_steps if curb else split_prefix_steps
+
+        def primary():
+            return cls._attempt_steps(context, owner, group, True, policy, fit_probe=probe)
+
+        def attempt():
+            return cls._attempt_steps(context, owner, group, True, alternative)
+
+        # Only physical source pools use the collar retry allowance.
+        trial = None if curb else CollarTrial()
+        steps = trial.run_steps(primary) if trial is not None and policy is None else primary()
+        try:
+            while True:
+                try:
+                    event = next(steps)
+                except StopIteration as done:
+                    product = done.value
+                    break
+                if event is not probe:
+                    yield event
+                    continue
+                yield
+                alternate = None if curb else CollarTrial(recheck_assembled=True)
+                try:
+                    product = yield from (attempt() if curb else alternate.run_steps(attempt, retry=False))
+                except ValueError as exc:
+                    failures.append(dict(policy=alternative.__name__, reason=str(exc)[:240]))
+                    continue
+                probe.accepted = True
+                trial = alternate
+                if not curb:
+                    product.pavement.metadata['deferred_radial_fit'] = dict(
+                        cells=probe.cells, defects=probe.defects)
+                break
+        finally:
+            steps.close()
+        if trial is not None and trial.attempts:
+            product.pavement.metadata['fixed_rim_collar_trial'] = dict(
+                attempts=trial.attempts, replayed=trial.replayed)
+        return product
+
+    @classmethod
+    def _attempt_steps(cls, context, owner, group, source_heights, policy, *, rim_trial=None, fit_probe=None):
+        if (source_heights and policy is None and rim_trial is None
+                and (fit_probe is None or type(fit_probe) is CurbSamplingProbe)):
+            return (yield from cls._ordinary_trial_steps(context, owner, group, fit_probe))
+        if source_heights and policy is not None and fit_probe is None and rim_trial is None:
+            from .compact_quad_charts import compact_reflex_steps
+            from .compound_chart_recovery import recover_longitudinal_steps
+            if policy in (recover_longitudinal_steps, compact_reflex_steps):
+                return (yield from cls._profile_steps(context, owner, group, policy))
+        return (yield from cls._product_steps(context, owner, group, source_heights, policy,
+                                              rim_trial=rim_trial, fit_probe=fit_probe))
+
+    @classmethod
+    def _ordinary_trial_steps(cls, context, owner, group, fit_probe, *, allow_disk=True, compact=True):
+        """A planar success is provisional until the whole product passes."""
+        from .local_pavement import PavementTrial
+        trial = PavementTrial()
+        trial.disk_attempted = not allow_disk
+        trial.allow_compact = compact and allow_disk
+        layout = getattr(group, 'physical_layout', None)
+        missing = object()
+        proof = getattr(layout, 'source_cycle_full_width_proof', missing)
+        accepted = False
+        try:
+            product = yield from cls._product_steps(context, owner, group, True, None,
+                                                     fit_probe=fit_probe, pavement_trial=trial)
+            if trial.compact_mode and 'ring_disk' not in product.pavement.metadata:
+                raise ValueError('Missing compact pavement verification')
+            accepted = True
+        except ValueError as exc:
+            if not trial.accepted and not trial.disk_used and not trial.compact_mode:
+                raise
+            reason = str(exc)[:240]
+        finally:
+            if not accepted and getattr(layout, 'source_cycle_full_width_proof', missing) is not proof:
+                if proof is missing:
+                    del layout.source_cycle_full_width_proof
+                else:
+                    layout.source_cycle_full_width_proof = proof
+        if not accepted:
+            yield
+            if trial.compact_mode:
+                product = yield from cls._ordinary_trial_steps(
+                    context, owner, group, fit_probe, compact=False)
+                product.pavement.metadata['compact_rejection'] = reason
+                return product
+            if trial.disk_used:
+                product = yield from cls._ordinary_trial_steps(
+                    context, owner, group, fit_probe, allow_disk=False)
+                product.pavement.metadata['ring_disk_rejection'] = reason
+                return product
+            # Reuse the same one-shot curb probe so replay cannot offer a second split.
+            product = yield from cls._product_steps(context, owner, group, True, None, fit_probe=fit_probe)
+        if trial.attempts:
+            product.pavement.metadata['local_pavement_trial'] = dict(
+                attempts=trial.attempts, qualified_charts=trial.accepted,
+                replayed=not accepted, rejection=None if accepted else reason)
+        return product
+
+    @classmethod
+    def _profile_steps(cls, context, owner, group, policy):
+        """Retry the same layout on late rejection before changing partition."""
+        from .profile_refinement import ProfileTrial
+        trial = ProfileTrial()
+        layout = group.physical_layout
+        proof = getattr(layout, 'source_cycle_full_width_proof', None)
+        accepted = False
+        try:
+            product = yield from cls._product_steps(context, owner, group, True, policy, profile_trial=trial)
+            accepted = True
+        except ValueError as exc:
+            if not trial.started:
+                raise
+            reason = str(exc)[:240]
+        finally:
+            # Grading refreshes this proof on the shared physical layout.
+            if not accepted and proof is not None:
+                layout.source_cycle_full_width_proof = proof
+        if accepted:
+            if trial.added:
+                product.pavement.metadata['profile_refinement'] = dict(added_quads=trial.added)
+            return product
+        yield  # Release the trial traceback before rebuilding from the source group.
+        try:
+            product = yield from cls._product_steps(context, owner, group, True, policy)
+        except ValueError as exc:
+            raise ValueError(f'Profile refinement rejected ({reason}). Original layout: {exc}') from exc
+        product.pavement.metadata['profile_refinement'] = dict(rejection=reason, replayed=True)
+        return product
+
+    @classmethod
+    def _product_steps(cls, context, owner, group, source_heights, policy, *,
+                       rim_trial=None, fit_probe=None, profile_trial=None, pavement_trial=None):
         builder = CompoundSurfaceBuilder(context.patterns, source_heights=source_heights)
-        surface = yield from builder.build_steps(group, context)
+        builder.pavement_trial = pavement_trial
+        builder.profile_trial = profile_trial
+        builder.rim_trial = rim_trial
+        if isinstance(fit_probe, CurbSamplingProbe):
+            builder.curb_probe = fit_probe
+        else:
+            builder.fit_probe = fit_probe
+        if policy is None:
+            surface = yield from builder.ordinary_surface_steps(group, context)
+        else:
+            surface = yield from builder.early_surface_steps(group, context, policy)
         yield
         group = surface.chart.partition.group
         layouts = {p.region.owner: p.layout for p in group.footprints}
@@ -270,7 +525,7 @@ class CompoundProduct:
             physical_rims[li] = rims[li].copy()
             for row, vertex in enumerate(ids):
                 ref = surface.boundary_refs[int(vertex)]
-                physical_rims[li][row, 2] = data[ref.loop].rules[ref.edge].sample(ref.fraction)[0]
+                physical_rims[li][row, 2] = edge_height(data[ref.loop], ref.edge, ref.fraction, raw=True)
             labels = []
             for vertex in ids:
                 ref = surface.boundary_refs[int(vertex)]
@@ -349,8 +604,19 @@ class CompoundProduct:
         metadata['coupled_source_owner_proofs'] = getattr(group.physical_layout,'coupled_source_owner_proofs',())
         metadata['coupled_source_dependencies'] = getattr(group.physical_layout,'coupled_source_dependencies',())
         metadata['ordinary_complete_mouth_clearance'] = getattr(group.physical_layout,'ordinary_complete_mouth_clearance',None)
+        for name in ('ordinary_source_pool_closures', 'original_circle_entry_repairs'):
+            value = getattr(group.physical_layout, name, ())
+            if value:
+                metadata[name] = value
         metadata['partial_bundle_claims'] = [claim.report() for claim in
             getattr(group.physical_layout,'partial_bundle_claims',())]
+        crossing = getattr(group.physical_layout, 'divided_crossing', None)
+        if crossing is not None:
+            from .divided_crossing_layout import certify_clearance
+            if len(rims) != 1 or surface.holes:
+                raise ValueError('Divided crossing must be one uninterrupted pavement')
+            certify_clearance(context, next(iter(rims.values()))[:, :2], crossing)
+            metadata['divided_crossing'] = crossing.report()
         metadata['partial_bundle_width_proof'] = getattr(group.physical_layout,'partial_bundle_width_proof',None)
         metadata['internal_profile_fragments'] = getattr(group.physical_layout,'internal_profile_fragments',None)
         metadata['source_curb_owner_canonicalization'] = getattr(group.physical_layout,'source_curb_owner_canonicalization',())
@@ -438,6 +704,31 @@ class CompoundProduct:
         return self._cap_points(self.port_points[(*first, round(first_u, 12))],
                                 self.port_points[(*last, round(last_u, 12))])
 
+    def next_curb_mouth(self, first, u):
+        """Trace the one exposed curb from an original bank to its next original mouth."""
+        li, node, _ = self.port_points[(*first, u)]
+        rim, kinds = self.rims[li], self.kinds[li]
+        size = len(rim)
+        directions = [step for step, edge in ((1,node),(-1,(node-1)%size)) if kinds[edge] == 'curb']
+        if len(directions) != 1:
+            raise CurbChainUnavailable('The original bank needs one physical curb continuation')
+        step, = directions
+        nodes = [node]
+        while kinds[node if step == 1 else (node-1)%size] == 'curb':
+            node = (node+step)%size
+            nodes.append(node)
+            if len(nodes) > min(size,20000):
+                raise CurbChainUnavailable('Physical curb trace exceeds its boundary budget')
+        ends = [(sid,end,value) for (sid,end,value),(loop,at,_) in self.port_points.items()
+                if (loop,at) == (li,node) and (sid,end) != first and value in (0.,1.)]
+        if len(ends) != 1:
+            raise CurbChainUnavailable('The next exposed curb mouth needs one original road bank')
+        sid,end,value = ends[0]
+        curve = self.edge_cap(first,(sid,end),u,value)
+        if not np.array_equal(curve,rim[nodes]):
+            raise ValueError('The traced curb disagrees with its published whole-edge cap')
+        return curve,(sid,end),value
+
     def _cap_points(self, a, b):
         if a[0] != b[0]:
             raise CurbChainUnavailable('Bundle terminals are on different compound boundary loops')
@@ -510,6 +801,16 @@ class StandaloneProduct:
                 return xyz if forward else xyz[::-1]
         raise CurbChainUnavailable('No adjacent inner-profile curb joins these standalone ports')
 
+    def next_curb_mouth(self, first, u):
+        if self.layout is None or u not in (0., 1.):
+            raise CurbChainUnavailable('A visible standalone curb needs an outside mouth vertex')
+        ends = [list(a.path.trims(s))[-1] for a,s in zip(self.layout.approaches,self.layout.outward_stations)]
+        if ends.count(first) != 1:
+            raise CurbChainUnavailable('The standalone curb lacks a unique incoming mouth')
+        i = ends.index(first)
+        other = ends[(i+(-1 if u else 1)) % len(ends)]
+        return self.edge_cap(first, other, u, 1.-u), other, 1.-u
+
     def release_geometry(self):
         if self.pavement is not None and self.pavement.mesh is not None:
             self.pavement.metadata['bounds'] = self.pavement.mesh.bounds
@@ -535,7 +836,7 @@ class JunctionOwnership:
                 CooperativeBuild(lambda context, site=junction.key: JunctionOwnership.surface(context, site),
                                  lambda context, site=junction.key: JunctionOwnership.surface_steps(context, site)),
                 signature=lambda context, site=junction.key: JunctionOwnership.surface_signature(context, site),
-                version='2-independent-vertex-quad-repair')
+                version='22-corner-tip-angles')
             yield Task(Key('junction_grass', junction.id), (surface_key(junction.key),),
                 lambda context, site=junction.key: context[surface_key(site)].grass
                     if context[surface_key(site)] is not None else None)
@@ -547,10 +848,13 @@ class JunctionOwnership:
         plan = context[PLAN]
         owner = plan.owner(site)
         if owner is None or owner != site:
-            return SOURCE_SAMPLING_POLICY, SOURCE_RANGE_POLICY, SOURCE_CURB_COORDINATE_POLICY, SOURCE_BANK_POLICY, SOURCE_ARC_POLICY, SOURCE_OWNED_CONNECTOR_POLICY, SOURCE_PARENT_CHAIN_POLICY, SOURCE_RESIDUAL_GAP_POLICY, SOURCE_ROOT_POLICY, SOURCE_OWNED_BUNDLE_NORMAL_POLICY, SOURCE_OWNED_PREFIX_CORNER_POLICY, SOURCE_HEIGHT_POLICY, SOURCE_HOLE_HEIGHT_POLICY, (owner.text() if owner is not None else context.digest(Key('mouths', site.id)))
+            signature = SOURCE_SAMPLING_POLICY, SOURCE_RANGE_POLICY, SOURCE_CURB_COORDINATE_POLICY, SOURCE_BANK_POLICY, SOURCE_ARC_POLICY, SOURCE_OWNED_CONNECTOR_POLICY, SOURCE_PARENT_CHAIN_POLICY, SOURCE_RESIDUAL_GAP_POLICY, SOURCE_ROOT_POLICY, SOURCE_OWNED_BUNDLE_NORMAL_POLICY, SOURCE_OWNED_PREFIX_CORNER_POLICY, SOURCE_HEIGHT_POLICY, SOURCE_HOLE_HEIGHT_POLICY, (owner.text() if owner is not None else context.digest(Key('mouths', site.id)))
+            if owner is None and getattr(context.patterns, 'experimental_flat_tees', False):
+                return ('flat-tee-v1', *signature)
+            return ('local-pavement-v1', *signature)
         group=plan.by_site[site]
         return (SOURCE_SAMPLING_POLICY, SOURCE_RANGE_POLICY, SOURCE_CURB_COORDINATE_POLICY, SOURCE_BANK_POLICY, SOURCE_ARC_POLICY, SOURCE_OWNED_CONNECTOR_POLICY, SOURCE_PARENT_CHAIN_POLICY, SOURCE_RESIDUAL_GAP_POLICY, SOURCE_ROOT_POLICY, SOURCE_OWNED_BUNDLE_NORMAL_POLICY, SOURCE_OWNED_PREFIX_CORNER_POLICY, SOURCE_HEIGHT_POLICY, SOURCE_HOLE_HEIGHT_POLICY, [(key.text(), context.digest(footprint_key(key))) for key in group.members],
-                bundle_signature(context,group))
+                bundle_signature(context,group), 'compound-layout-early-repairs-v1', 'local-pavement-v1')
 
     @staticmethod
     def surface(context, site):
@@ -574,6 +878,9 @@ class JunctionOwnership:
                 incoming = max(float(np.linalg.norm(_profile_gradient(a, s, np.array((-1., 0., 1.))), axis=1).max())
                                for a, s in zip(layout.approaches, layout.outward_stations))
                 if part.metadata['physical_slopes']['maximum'] <= max(.10, 1.1 * incoming):
+                    if getattr(context.patterns, 'experimental_flat_tees', False):
+                        from .flat_tee import compact_steps
+                        part = yield from compact_steps(context, layout, part)
                     from .surface_query import QuadHeightField
                     datum = layout.approaches[0].profile.datum
                     ceiling = datum + context.network.settings.exaggeration * max(a.profile.rise for a in layout.approaches)
@@ -617,3 +924,37 @@ class JunctionOwnership:
             product = context[surface_key(junction.key)]
             return product.pavement if product is not None else None
         return IntersectionProvider.build(context, junction)
+
+
+
+def plain_steps(context, junctions, layouts, groups):
+    """Prove the general planner would retain each raw group and standalone site."""
+    from .coupled_source_owners import _owners, candidates
+    from .ordinary_mouth_clearance import _owner_mouths, _eligible, _group_steps
+    from .source_strip_containment import certify_steps, SourceStripContainmentError
+    occupied = _owners(groups)
+    if not occupied.keys() <= layouts.keys():
+        return False
+    if any(candidates(context, bundle, occupied) for bundle in context.network.bundles):
+        return False
+    if any(group.physical_layout is not None or not group.claims or
+           sum(len(loop.spans) for loop in group.loops)>2048 for group in groups):return False
+    for group in groups:
+        yield
+        if incomplete_ports(group):return False
+    try:
+        for group in groups:
+            yield
+            yield from certify_steps(context, group, {c.section_id for c in group.claims})
+            _owner_mouths(context, group)
+        for key in sorted(layouts):
+            if key in occupied:continue
+            yield
+            layout=layouts[key]
+            if _eligible(context,layout):
+                from .cycle_dimensional_retry import certify_layout_steps
+                trial=yield from _group_steps(key,layout)
+                yield from certify_layout_steps(context,trial,())
+    except SourceStripContainmentError:
+        return False
+    return True

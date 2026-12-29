@@ -441,6 +441,7 @@ def certify(group):
 def certify_steps(group):
     """Continuously retain the original local footprint and clipped full strips."""
     from .finite_containment import segments_on_polygon_side
+    from .strip_windows import ChainProof
     from .prepared_source_classifier import SourceProofClassifier
     from .source_strip_containment import _distance
     from .regions import _classify
@@ -487,6 +488,13 @@ def certify_steps(group):
     if band <= 0.:
         raise ValueError('One-sided source errors exhaust the independent complete-width budget')
     classifier = SourceProofClassifier()
+    proof = ChainProof()
+
+    def covered(first, last, polygon, inside, tolerance):
+        return (proof.accepts(first, last, polygon, inside, tolerance)
+                or np.all(segments_on_polygon_side(first, last, polygon, inside=inside,
+                                                   tolerance=tolerance, classifier=classifier)))
+
     for polygon, tolerance in ((layout.one_sided_original_local_polygon, local_band),
                                *((polygon, band) for polygon in layout.one_sided_source_polygons)):
         if len(polygon) < 3:
@@ -495,18 +503,17 @@ def certify_steps(group):
         for at in range(0, len(sides), 32):
             yield
             first, last = sides[at:at+32].transpose(1, 0, 2)
-            if not np.all(segments_on_polygon_side(first, last, exterior, inside=True,
-                                                  tolerance=tolerance, classifier=classifier)):
+            if not covered(first, last, exterior, True, tolerance):
                 if polygon is layout.one_sided_original_local_polygon:
                     raise ValueError('One-sided physical exterior clips the actual original local junction')
                 raise ValueError('One-sided physical exterior clips an original full-width source strip')
             for hole in holes:
-                if not np.all(segments_on_polygon_side(first, last, hole, inside=False,
-                                                      tolerance=tolerance, classifier=classifier)):
+                if not covered(first, last, hole, False, tolerance):
                     raise ValueError('One-sided physical hole cuts an original source region')
         for hole in holes:
             occupied, near = _classify(hole, polygon, 1e-9)
-            if np.any((occupied | (near >= 0)) & (_distance(hole, sides) > tolerance)):
+            selected = occupied | (near >= 0)
+            if selected.any() and np.any(_distance(hole[selected], sides) > tolerance):
                 raise ValueError('One-sided physical hole lies inside an original source region')
     return dict(original_local_footprint=True, clipped_original_full_width_strips=3,
                 maximum_combined_error=.002, source_chord_error=layout.source_curve_tolerance,

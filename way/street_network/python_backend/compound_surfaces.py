@@ -2,7 +2,7 @@
 from dataclasses import dataclass,replace
 import math
 import numpy as np
-from .conditions import BoundaryConditions
+from .conditions import BoundaryConditions, edge_height
 from .model import Key
 from .partition import CompoundQuadChart
 from .quad_charts import FixedRimQuality
@@ -15,6 +15,71 @@ from .mesh import Mesh, cross
 from .quality_correction import QuadShapeCorrection
 from .drainage import BoundaryDrainage
 from .publication_slopes import PublicationSlopeGuard
+
+
+@dataclass(frozen=True)
+class _InitialProjection:
+    """One ordinary, slab-free solve available only to immediate regrading."""
+    source: Mesh
+    fixed: np.ndarray
+    settings: tuple
+    result: Mesh
+    report: dict
+    failure: str | None = None
+
+    @staticmethod
+    def signature(projector, datum, ceiling, limit):
+        return (type(projector), projector.max_cells, projector.memory_bytes, projector.max_colors,
+                projector.max_iterations, projector.height_tolerance, projector.slope_tolerance,
+                datum, ceiling, limit)
+
+    def matches(self, projector, mesh, fixed, datum, ceiling, limit, floors):
+        # The first solve used a scalar datum. New spill floors, a changed
+        # chart or a different solver require a fresh solve.
+        return (self.settings == self.signature(projector, datum, ceiling, limit)
+                and np.all(floors == datum)
+                and np.array_equal(self.fixed, fixed)
+                and np.array_equal(self.source.xyz, mesh.xyz)
+                and np.array_equal(self.source.quads, mesh.quads))
+
+
+@dataclass(frozen=True)
+class _ChartSample:
+    """Raw boundary field values local to one chart, before fixing rim heights."""
+    field: BoundaryJetField
+    xy: np.ndarray
+    heights: np.ndarray
+    skipped: np.ndarray | None = None
+
+    @classmethod
+    def capture(cls, field, xy, heights, skipped=None):
+        size = xy.nbytes + heights.nbytes + (0 if skipped is None else skipped.nbytes)
+        if (type(field) is not BoundaryJetField or xy.dtype != np.float64
+                or size > 2 * 1024**2):
+            return None
+        return cls(field, xy.copy(), heights.copy(), None if skipped is None else skipped.copy())
+
+    @classmethod
+    def sample_steps(cls, field, xyz, refs):
+        """Only boundary rules supply the heights of fixed rim nodes."""
+        xy, z = xyz[:, :2], xyz[:, 2]
+        skipped = None
+        if (type(field) is BoundaryJetField and xy.dtype == np.float64
+                and len(xy) > 100 and refs and np.isfinite(xy).all()):
+            skipped = np.zeros(len(xy), bool)
+            skipped[list(refs)] = True
+            free = ~skipped
+            z[free] = yield from field.evaluate_steps(xy[free])
+            z[skipped] = 0.
+        else:
+            z[:] = yield from field.evaluate_steps(xy)
+        return cls.capture(field, xy, z, skipped)
+
+    def matches(self, field, xy, fixed=None):
+        return (field is self.field and xy.shape == self.xy.shape and xy.dtype == self.xy.dtype
+                and np.array_equal(xy.view(np.uint64), self.xy.view(np.uint64))
+                and (self.skipped is None or (fixed is not None and fixed.shape == self.skipped.shape
+                     and np.all(fixed[self.skipped]))))
 
 
 @dataclass
@@ -38,7 +103,16 @@ class PublicationEntranceSlopeError(ValueError):
         super().__init__('Publication correction exceeds the entrance longitudinal slope limit')
 
 
+class CompoundPhysicalSlopeError(ValueError):
+    """A planar chart exhausted the physical slope correction paths."""
+
+
 class CompoundSurfaceBuilder:
+    profile_trial = None
+    rim_trial = None
+    fit_probe = None
+    curb_probe = None
+
     def __init__(self, patterns, *, maximum_slope=.10, slope_margin=1.1, max_refinements=3, max_cells=50000,
                  project_heights=True, maximum_join_slope=.03, source_heights=False):
         if (not all(math.isfinite(v) and v > 0. for v in (maximum_slope, slope_margin))
@@ -60,9 +134,12 @@ class CompoundSurfaceBuilder:
         np.minimum.at(neighbor, a, mesh.xyz[b, 2])
         minima = int(np.sum((~fixed) & (mesh.xyz[:, 2] < neighbor - 1e-6)))
         owners = {}
-        for fi, face in enumerate(mesh.quads):
-            for side in range(4):
-                owners.setdefault(tuple(sorted((int(face[side]), int(face[(side + 1) % 4])))), []).append((fi, side))
+        # Both endpoints of every entrance lookup come from boundary_nodes.
+        # Retain every incident face so duplicate owners still fail below.
+        for at in np.flatnonzero(fixed[edge[:, 0]] & fixed[edge[:, 1]]):
+            first, last = edge[at]
+            key = tuple(sorted((int(first), int(last))))
+            owners.setdefault(key, []).append(divmod(int(at), 4))
         boundary_nodes = np.flatnonzero(fixed)
         lookup = {tuple(mesh.xyz[node, :2]): int(node) for node in boundary_nodes}
         maximum = 0.
@@ -101,9 +178,9 @@ class CompoundSurfaceBuilder:
             exaggeration=exaggeration,limit=limit,max_cells=max_cells,additional_slabs=additional_slabs))
 
     def correct_publication_steps(self,mesh,field,fixed,conditions,*,exaggeration,limit,max_cells,
-                                  additional_slabs=None):
+                                  additional_slabs=None, local_rounding=False, joint_rounding=False):
         """Keep a failed publication projection inside real entrance slabs."""
-        def check_joins(candidate):
+        def check_joins(candidate, *, check_stored=local_rounding):
             checks=self.projection_checks(candidate,fixed,conditions)
             if checks['isolated_interior_minima']:
                 raise ValueError('Publication correction introduces an interior depression')
@@ -111,6 +188,14 @@ class CompoundSurfaceBuilder:
                 raise PublicationEntranceSlopeError(candidate,checks)
             if additional_slabs is not None and additional_slabs.violation(candidate.xyz[:,2])>1e-8:
                 raise ValueError('Publication correction lost original body height constraints')
+            if check_stored and exaggeration:
+                stored = guard.physical_buffer(candidate, field.datum, exaggeration)
+                rounded = [replace(b, xy=b.xy.astype(np.float32).astype(float)) for b in conditions]
+                checks = self.projection_checks(stored, fixed, rounded)
+                if (checks['isolated_interior_minima']
+                        or checks['maximum_entrance_longitudinal_slope'] > self.maximum_join_slope
+                        or (additional_slabs is not None and additional_slabs.violation(stored.xyz[:, 2]) > 1e-8)):
+                    raise ValueError('Stored island lost an entrance, drainage or body constraint')
         guard=PublicationSlopeGuard()
         directional={}
         if additional_slabs is not None:
@@ -118,10 +203,17 @@ class CompoundSurfaceBuilder:
             slabs=combine_slabs(entrance_slabs(mesh,fixed,conditions,
                 .95*self.maximum_join_slope,at_corners=False),additional_slabs)
             directional=dict(height_slabs=slabs)
+            if len(mesh.quads) >= 4096:
+                directional['checkpoint_joins'] = lambda candidate: check_joins(candidate, check_stored=True)
+        if local_rounding:
+            directional['local_rounding'] = True
+        if joint_rounding:
+            directional['joint_rounding'] = True
         try:
             result,query,publication=yield from guard.correct_steps(mesh,field,fixed,exaggeration=exaggeration,limit=limit,
                 max_cells=max_cells,check_joins=check_joins,allow_projection=self.project_heights,**directional)
             if additional_slabs is not None:
+                yield
                 result=mesh.with_positions(result.xyz)
                 query=QuadHeightField(result,datum=field.datum,ceiling=field.ceiling,
                     metadata=query.metadata,max_cells=max_cells)
@@ -176,8 +268,13 @@ class CompoundSurfaceBuilder:
             datum=datum,ceiling=ceiling,limit=limit,floors=floors))
 
     @staticmethod
-    def _coupled_projection_steps(projector,mesh,fixed,*,datum,ceiling,limit,floors):
+    def _coupled_projection_steps(projector,mesh,fixed,*,datum,ceiling,limit,floors,previous=None):
         try:
+            if previous is not None and previous.matches(projector, mesh, fixed, datum, ceiling, limit, floors):
+                result = mesh.with_positions(previous.result.xyz.copy())
+                if previous.failure is not None:
+                    raise ProjectionIterationBudgetError(previous.failure, result, dict(previous.report))
+                return result, dict(previous.report)
             return (yield from projector.solve_steps(mesh,fixed,datum=datum,ceiling=ceiling,
                 maximum_slope=limit,minimum_heights=floors))
         except ProjectionIterationBudgetError as failure:
@@ -219,11 +316,40 @@ class CompoundSurfaceBuilder:
                 maximum_iterations=projector.max_iterations,memory_bytes=projector.memory_bytes,
                 exact_fixed_xyz=True,exact_xy_and_quads=True,spill_floors_preserved=True))
 
+    def _drain_island_steps(self, mesh, field, refs, fixed, conditions, limit, max_cells):
+        """Raise trapped interiors to their spill level without resampling the layout."""
+        flood = BoundaryDrainage(max_cells=max_cells)
+        heights, spill = flood.fill(mesh, fixed)
+        if spill['maximum_fill'] <= 1e-6:
+            return mesh, field, spill
+        if not self.project_heights:
+            raise ValueError('Island pavement needs drainage correction')
+        yield
+        xyz = mesh.xyz.copy()
+        xyz[:, 2] = heights
+        candidate = mesh.with_positions(xyz)
+        checks = self.projection_checks(candidate, fixed, conditions)
+        if (np.any(candidate.quad_slopes() > limit + 1e-8)
+                or checks['maximum_entrance_longitudinal_slope'] > self.maximum_join_slope
+                or checks['isolated_interior_minima']):
+            candidate, query, coupled = yield from self.correct_refined_grading_steps(
+                mesh, field, refs, conditions, limit, max_cells, entrance_recovery=True)
+            spill = dict(spill, coupled=coupled)
+        else:
+            query = QuadHeightField(candidate, datum=field.datum, ceiling=field.ceiling,
+                metadata=dict(field.metadata, island_drainage=spill), max_cells=max_cells)
+        if (not np.array_equal(candidate.xyz[fixed], mesh.xyz[fixed])
+                or candidate.xyz[:, 2].min() < field.datum - 1e-8
+                or candidate.xyz[:, 2].max() > field.ceiling + 1e-8):
+            raise ValueError('Island drainage changed the boundary or elevation envelope')
+        return candidate, query, spill
+
     def correct_refined_grading(self, mesh, field, refs, conditions, limit, max_cells, *, entrance_recovery=False):
         return drain_steps(self.correct_refined_grading_steps(mesh, field, refs, conditions, limit, max_cells,
             entrance_recovery=entrance_recovery))
 
-    def correct_refined_grading_steps(self, mesh, field, refs, conditions, limit, max_cells, *, entrance_recovery=False):
+    def correct_refined_grading_steps(self, mesh, field, refs, conditions, limit, max_cells, *,
+                                      entrance_recovery=False, chart_sample=None, previous=None):
         """Repair a refined chart, then reconcile shape, slopes and drainage.
 
         Only internal XY coordinates and heights may change. The original
@@ -244,12 +370,14 @@ class CompoundSurfaceBuilder:
                     refs, max_cells, planar)
             except ValueError as failure:
                 raise ValueError('Refined compound surface needs better cell grading') from failure
-        if isinstance(field, BoundaryJetField):
+        fixed = np.zeros(len(mesh.xyz), bool)
+        fixed[list(refs)] = True
+        if chart_sample is not None and chart_sample.matches(field, candidate.xyz[:, :2], fixed):
+            candidate.xyz[:, 2] = chart_sample.heights
+        elif isinstance(field, (BoundaryJetField, QuadHeightField)):
             candidate.xyz[:, 2] = yield from field.evaluate_steps(candidate.xyz[:, :2])
         else:
             candidate.xyz[:, 2] = field(candidate.xyz[:, :2])
-        fixed = np.zeros(len(mesh.xyz), bool)
-        fixed[list(refs)] = True
         candidate.xyz[fixed] = mesh.xyz[fixed]
         projector = SlopeProjection(max_cells=max_cells)
         drainage = BoundaryDrainage(max_cells=max_cells)
@@ -263,7 +391,8 @@ class CompoundSurfaceBuilder:
                 if not self.project_heights:
                     raise ValueError('Regraded compound surface requires height projection')
                 candidate, projected = yield from self._coupled_projection_steps(projector,candidate,fixed,
-                    datum=field.datum,ceiling=field.ceiling,limit=limit,floors=floors)
+                    datum=field.datum,ceiling=field.ceiling,limit=limit,floors=floors,
+                    previous=previous if iteration == 0 else None)
             else:
                 projected = None
             filled, spill = drainage.fill(candidate, fixed)
@@ -306,10 +435,15 @@ class CompoundSurfaceBuilder:
         return candidate, query, details
 
     @staticmethod
-    def retained_crossfall(group, context):
-        """Largest physical transverse slope of a Section owned by this junction."""
+    def retained_crossfall(group, context, hidden=None):
+        """Largest physical transverse slope of a retained Section."""
+        if hidden is None:
+            from .consumed_profiles import consumed_profiles
+            hidden = consumed_profiles(group, context)
         maximum = 0.
         for claim in group.claims:
+            if claim.section_id in hidden:
+                continue
             section = context[Key('path', claim.section_id)].section
             profile = context[Key('profile', section.id)]
             # The parabolic full and half crowns have affine derivatives in q.
@@ -319,6 +453,9 @@ class CompoundSurfaceBuilder:
         return maximum
 
     def boundary_conditions(self, group, context):
+        return drain_steps(self.boundary_condition_steps(group, context))
+
+    def boundary_condition_steps(self, group, context):
         """The actual source policy and physical limit, shared with admission."""
         layouts = {p.region.owner: p.layout for p in group.footprints}
         conditions = [BoundaryConditions().build(group, loop, layouts) for loop in group.loops]
@@ -326,16 +463,119 @@ class CompoundSurfaceBuilder:
                              for boundary in conditions for port in boundary.ports)
         limit = max(self.maximum_slope, self.slope_margin * incoming_slope)
         if self.source_heights:
-            from .source_curb_conditions import apply as source_conditions
-            limit = max(limit, self.slope_margin * self.retained_crossfall(group, context))
-            conditions = [source_conditions(context, group, loop, data, maximum_slope=limit)
-                          for loop, data in zip(group.loops, conditions)]
+            from .native_curb_rules import attempt_steps
+            from .consumed_profiles import consumed_profiles
+            hidden = consumed_profiles(group, context)
+            limit = max(limit, self.slope_margin * self.retained_crossfall(group, context, hidden))
+            for index, loop in enumerate(group.loops):
+                result = yield from attempt_steps(context, group, loop, conditions[index], limit, hidden)
+                if result is None:
+                    from .source_curb_conditions import SourceCurbConditions
+                    resolver = SourceCurbConditions(context, group, maximum_slope=limit)
+                    if group.physical_layout is None:
+                        resolver.hidden_profiles = hidden
+                    result = yield from resolver.apply_steps(loop, conditions[index])
+                conditions[index] = result
         return conditions, incoming_slope, limit
 
     def build(self, group, context):
         return drain_steps(self.build_steps(group, context))
 
+    def early_surface_steps(self, group, context, policy):
+        """Try one partition on the prepared exterior with all height checks."""
+        from .direct_quad_layout import SparseRepairBudget, dense_band_steps, graded_band_steps, split_prefix_steps
+        from .source_exterior_sampling import contact_disk_steps
+        from .local_prefix import local_prefix_steps
+        budget = SparseRepairBudget()
+        options = {}
+        if policy in (contact_disk_steps, split_prefix_steps, local_prefix_steps):
+            from .source_height_chart_admission import SourceHeightChartAdmission
+            options['source_height_admission'] = SourceHeightChartAdmission(self, context)
+        builder = CompoundQuadChart(self.patterns, spacing=context.network.settings.spacing,
+                                    max_cells=self.max_cells, **options)
+        builder.fit_probe = self.fit_probe
+        chart = yield from policy(builder, group, context, [], repair_budget=budget)
+        chart.metadata['early_subdivision'] = dict(policy=policy.__name__,
+                                                   remaining_repairs=budget.remaining)
+        one_sided = getattr(group.physical_layout, 'one_sided_source_preparation', False)
+        refine_islands = any(k in chart.metadata for k in ('dense_island', 'tapered_islands', 'dense_exterior'))
+        if refine_islands or 'uneven_holes' in chart.metadata:
+            from .dense_island import check_rims
+            island_budget = budget if refine_islands else None
+            surface = yield from self._build_on_chart_steps(chart, context, one_sided, island_budget)
+            focused = chart.metadata.get('dense_exterior', {}).get('selection') == 'abrupt_exterior_corner'
+            check_rims(surface.physical_mesh, interior=focused)
+            for scale in {1., 10., context.network.settings.exaggeration} - {0.}:
+                check_rims(PublicationSlopeGuard.physical_buffer(surface.physical_mesh, surface.field.datum, scale),
+                           interior=focused)
+            return surface
+        surface = yield from self._build_on_chart_steps(chart, context, one_sided)
+        if policy is local_prefix_steps:
+            from .compact_quad_charts import _check_disk
+            _check_disk(surface.physical_mesh, chart.mesh.xyz[chart.mesh.seams[0], :2], self.max_cells)
+        if (policy in (dense_band_steps, graded_band_steps, local_prefix_steps)
+                or (self.profile_trial is not None and self.profile_trial.added)):
+            yield from self._check_band_steps(surface, context.network.settings.exaggeration)
+        return surface
+
+    def _check_band_steps(self, surface, exaggeration):
+        """Check the final disk again after interior refinement and height fitting."""
+        from .four_side_charts import quality
+        mesh = surface.physical_mesh
+        fixed = np.zeros(len(mesh.xyz), bool)
+        fixed[list(surface.boundary_refs)] = True
+        flood = BoundaryDrainage(max_cells=self.max_cells)
+        for stored in (False, True):
+            yield
+            candidate, conditions = mesh, surface.conditions
+            if stored:
+                # With display exaggeration off, still check roundoff at 1x.
+                candidate = PublicationSlopeGuard.physical_buffer(
+                    mesh, surface.field.datum, exaggeration or 1.)
+                conditions = [replace(b, xy=b.xy.astype(np.float32).astype(float)) for b in conditions]
+            shape = quality(candidate)
+            if (shape['maximum_edge_ratio'] > 8. or shape['minimum_corner_sine'] < .03
+                    or candidate.quad_slopes().max() > surface.metadata['measured_slope_limit']
+                    + PublicationSlopeGuard.tolerance):
+                raise ValueError('Longitudinal band lost its shape or slope limit')
+            yield
+            from .compact_rings import downhill_and_joins
+            if downhill_and_joins(flood, candidate, fixed, conditions, self.maximum_join_slope):
+                yield
+                continue
+            if flood.fill(candidate, fixed)[1]['maximum_fill'] > 1e-6:
+                raise ValueError('Longitudinal band retains an interior depression')
+            yield
+            checks = self.projection_checks(candidate, fixed, conditions)
+            if (checks['isolated_interior_minima']
+                    or checks['maximum_entrance_longitudinal_slope'] > self.maximum_join_slope):
+                raise ValueError('Longitudinal band failed its final entrance or drainage check')
+
     def build_steps(self, group, context):
+        # The standalone builder has no product assembly to retry. Import
+        # makes the same decision one level higher, around the entire product.
+        from .direct_quad_layout import early_candidates, early_policy
+        if group.physical_layout is not None and self.project_heights and not self.source_heights:
+            spacing = context.network.settings.spacing
+            policies = early_candidates(group, spacing, early_policy(group, spacing),
+                                        compact=True, source_heights=False)
+            if len(policies) > 1:
+                for policy in policies:
+                    try:
+                        return (yield from self.early_surface_steps(group, context, policy))
+                    except ValueError:
+                        pass
+                    yield
+        return (yield from self.ordinary_surface_steps(group, context))
+
+    def ordinary_surface_steps(self, group, context):
+        if (self.source_heights and self.project_heights
+                and getattr(group.physical_layout, 'ordinary_source_pool_closures', ())
+                and getattr(group.physical_layout, 'source_cycle_full_width_proof', None) is not None):
+            from .native_contact_surface import build_steps as contact_steps
+            surface = yield from contact_steps(self, group, context)
+            if surface is not None:
+                return surface
         one_sided = getattr(group.physical_layout, 'one_sided_source_preparation', False)
         if one_sided:
             from .one_sided_paired_junctions import certify
@@ -346,29 +586,161 @@ class CompoundSurfaceBuilder:
             chart = yield from builder.build_steps(group, context)
         else:
             chart_options = {}
+            if getattr(self, 'pavement_trial', None) is not None:
+                chart_options['pavement_trial'] = self.pavement_trial
+            if self.rim_trial is not None:
+                chart_options['rim_trial'] = self.rim_trial
             if self.source_heights:
                 from .source_height_chart_admission import SourceHeightChartAdmission
                 chart_options['source_height_admission'] = SourceHeightChartAdmission(self, context)
             builder = CompoundQuadChart(self.patterns, spacing=context.network.settings.spacing,
                                         max_cells=self.max_cells, **chart_options)
+            builder.fit_probe = self.fit_probe
+            builder.curb_probe = self.curb_probe
             chart = yield from builder.build_steps(group, context)
+
+        try:
+            return (yield from self._build_on_chart_steps(chart, context, one_sided))
+        except CompoundPhysicalSlopeError as failure:
+            if self.rim_trial is not None and self.rim_trial.events:
+                raise  # Retry the original route before changing the chart.
+            if (one_sided or not self.source_heights or not self.project_heights
+                    or not chart.metadata.get('paired_interval_atlas')):
+                raise
+            from .paired_interval_atlas import eligible, retry_owned_prefix_steps
+            if not eligible(group):
+                raise
+            rejected_chart = chart.metadata['chart_policy']
+            rejection = str(failure)
+
+        # Release the failed chart and its solver frames before trying a new one.
+        del chart
+        try:
+            chart = yield from retry_owned_prefix_steps(builder, group, context, rejection)
+            surface = yield from self._build_on_chart_steps(chart, context, one_sided)
+        except ValueError as failure:
+            raise ValueError(f'{rejection}. Owned-prefix retry failed: {failure}') from failure
+        surface.metadata['physical_slope_chart_retry'] = dict(
+            rejected_chart=rejected_chart, rejection=rejection,
+            accepted_chart=chart.metadata['chart_policy'])
+        return surface
+
+    def _build_on_chart_steps(self, chart, context, one_sided, island_budget=None):
         yield
         group = chart.partition.group
+        proof_cache = None
         if getattr(group.physical_layout,'source_cycle_full_width_proof',None) is not None:
-            from .cycle_dimensional_retry import certify_layout
-            group.physical_layout.source_cycle_full_width_proof=certify_layout(context,group,
-                {claim.section_id for claim in group.claims})
-        layouts = {p.region.owner: p.layout for p in group.footprints}
+            from .cycle_dimensional_retry import certify_layout_steps
+            if self.source_heights:
+                from .source_strip_containment import StripProofCache
+                proof_cache = StripProofCache()
+            group.physical_layout.source_cycle_full_width_proof=yield from certify_layout_steps(context,group,
+                {claim.section_id for claim in group.claims}, proof_cache=proof_cache)
         # Real incoming profile planes determine the physical limit before an
         # opt-in junction bank transition can select its finite source domain.
-        conditions, incoming_slope, limit = self.boundary_conditions(group, context)
+        conditions, incoming_slope, limit = yield from self.boundary_condition_steps(group, context)
         yield
-        field = BoundaryJetField(conditions)
+        field = yield from BoundaryJetField.build_steps(conditions)
         mesh = Mesh(chart.mesh.xyz.copy(), chart.mesh.quads, chart.mesh.material, dict(chart.mesh.seams))
         refs = dict(chart.boundary_refs)
-        mesh.xyz[:, 2] = yield from field.evaluate_steps(mesh.xyz[:, :2])
-        for node, ref in refs.items():
-            mesh.xyz[node, 2] = conditions[ref.loop].edge_samples(ref.edge, ref.fraction)[1]
+        sample = yield from _ChartSample.sample_steps(field, mesh.xyz, refs)
+        for index, (node, ref) in enumerate(refs.items()):
+            if index % 32 == 0:
+                yield
+            mesh.xyz[node, 2] = edge_height(conditions[ref.loop], ref.edge, ref.fraction)
+        band = chart.metadata.get('probe_band_heights', False)
+        contact_cache = None
+        selective = chart.metadata.get('shared_quad_blocks') or band
+        if selective:
+            from .shared_block_refinement import refine_steps
+            if self.source_heights and not band:
+                from .source_body_heights import ContactCache
+                contact_cache = ContactCache()
+            mesh = yield from refine_steps(mesh, field, context, group, self.max_cells, band=band,
+                                          contact_cache=contact_cache)
+        elif self.profile_trial is not None and not one_sided and not chart.holes:
+            refined = yield from self.profile_trial.refine_steps(mesh, field, self.patterns, self.max_cells)
+            selective = refined is not mesh
+            mesh = refined
+        if selective:
+            plane = mesh.xyz.copy()
+            plane[:, 2] = 0.
+            planar = mesh.with_positions(plane)
+            chart = replace(chart, mesh=planar, metadata=dict(chart.metadata,
+                before_selective_thirds=len(chart.mesh.quads), total_quads=len(mesh.quads),
+                quality=planar.validate()))
+            sample = _ChartSample.capture(field, mesh.xyz[:, :2], mesh.xyz[:, 2])
+        if island_budget is not None:
+            from .dense_island import refine_steps
+            chart, mesh = yield from refine_steps(chart, mesh, field, context.network.settings.spacing,
+                                                  self.max_cells, island_budget, context=context, proof_cache=proof_cache)
+        if chart.metadata.get('chart_policy') == 'CompactFan':
+            from .fan_curvature import refine_steps
+            if 'angular_cuts' in chart.metadata:
+                from .regular_curb_rows import propose_steps
+                try:
+                    rows = yield from propose_steps(chart, mesh, field, context.network.settings.spacing,
+                                                    self.max_cells)
+                    if rows is not None:
+                        return (yield from self._grade_chart_steps(*rows, context, one_sided, proof_cache,
+                                                                   field, conditions, incoming_slope, limit, sample))
+                except ValueError as exc:
+                    if self.rim_trial is not None and self.rim_trial.events:
+                        raise
+                    chart.metadata['curb_rows_rejection'] = str(exc)[:240]
+                    yield
+            try:
+                refined = yield from refine_steps(chart, mesh, field, context.network.settings.spacing,
+                                                  self.max_cells)
+                if refined is not None:
+                    return (yield from self._grade_chart_steps(*refined, context, one_sided, proof_cache,
+                                                               field, conditions, incoming_slope, limit, sample))
+            except ValueError as exc:
+                if self.rim_trial is not None and self.rim_trial.events:
+                    raise
+                chart.metadata['curvature_rejection'] = str(exc)[:240]
+                yield
+        if (self.project_heights and self.source_heights and chart.metadata.get('shared_quad_blocks')
+                and not chart.holes and not one_sided and len(mesh.quads) >= 4096):
+            from .sparse_projection import roller_steps
+            fixed = np.zeros(len(mesh.xyz), bool)
+            fixed[list(chart.boundary_refs)] = True
+            seed = None
+            try:
+                seed = yield from roller_steps(SlopeProjection(max_cells=self.max_cells), mesh, fixed,
+                                               field.datum, field.ceiling, limit)
+                if seed is not None:
+                    trial = yield from self._grade_chart_steps(chart, mesh, context, one_sided, proof_cache,
+                        field, conditions, incoming_slope, limit, sample, initial_grade=seed,
+                        contact_cache=contact_cache)
+                    yield from self._check_band_steps(trial, context.network.settings.exaggeration)
+                    trial.metadata['initial_roller'] = seed[1]
+                    return trial
+            except ValueError as failure:
+                chart.metadata['roller_rejection'] = str(failure)[:240]
+            # Resume the same analytical mesh. No spill floor, solver state
+            # or original-profile constraint is shared with the failed trial.
+            seed = trial = None
+            yield
+        blocks = chart.metadata.get('blocks')
+        disk = (isinstance(blocks, list) and bool(blocks)
+                and all(isinstance(b, dict) and b.get('construction') == 'ring_disk' for b in blocks))
+        if disk and (limit > self.maximum_slope or mesh.quad_slopes().max() > limit
+                     or type(field) is not BoundaryJetField):
+            raise ValueError('Ring disk requires additional slope correction')
+        result = yield from self._grade_chart_steps(chart, mesh, context, one_sided, proof_cache,
+                                                   field, conditions, incoming_slope, limit, sample,
+                                                   contact_cache=contact_cache)
+        if disk:
+            from .ring_disk import verify_steps
+            yield from verify_steps(self, result, field, context.network.settings.exaggeration)
+        return result
+
+    def _grade_chart_steps(self, chart, mesh, context, one_sided, proof_cache, field, conditions,
+                           incoming_slope, limit, chart_sample=None, *, initial_grade=None, contact_cache=None):
+        group = chart.partition.group
+        layouts = {p.region.owner: p.layout for p in group.footprints}
+        refs = dict(chart.boundary_refs)
         # Existing profiles remain authoritative, including a narrow street
         # whose crossfall already exceeds the ordinary surface slope target.
         grass_cells = sum(len(hole.mesh.quads) for hole in chart.holes.values())
@@ -376,13 +748,21 @@ class CompoundSurfaceBuilder:
         initial_source_reconciliation = None
         retry_coupled_grading, initial_reconciliation_attempted = False, False
         projection_base = None
+        sparse_trial = None
         if self.project_heights and np.any(mesh.quad_slopes() > limit + 1e-8):
             projection_base = (Mesh(mesh.xyz.copy(), mesh.quads, mesh.material, dict(mesh.seams)), field, dict(refs))
             fixed = np.zeros(len(mesh.xyz), bool)
             fixed[list(refs)] = True
+            projector = SlopeProjection(max_cells=self.max_cells - grass_cells)
+            settings = _InitialProjection.signature(projector, field.datum, field.ceiling, limit)
+            previous = None
             try:
-                adjusted, details = yield from SlopeProjection(max_cells=self.max_cells - grass_cells).solve_steps(mesh, fixed,
-                    datum=field.datum, ceiling=field.ceiling, maximum_slope=limit)
+                if initial_grade is None:
+                    adjusted, details = yield from projector.solve_steps(mesh, fixed,
+                        datum=field.datum, ceiling=field.ceiling, maximum_slope=limit)
+                else:
+                    adjusted, details = initial_grade
+                previous = _InitialProjection(projection_base[0], fixed, settings, adjusted, details)
                 checks = self.projection_checks(adjusted, fixed, conditions)
                 if checks['isolated_interior_minima']:
                     retry_coupled_grading = True
@@ -398,6 +778,7 @@ class CompoundSurfaceBuilder:
                 projection, projection_failure = None, str(exc)
                 if isinstance(exc, ProjectionIterationBudgetError):
                     retry_coupled_grading = True
+                    previous = _InitialProjection(projection_base[0], fixed, settings, exc.candidate, exc.report, str(exc))
                 if (chart.metadata.get('budget_reflex_fallback') or chart.metadata.get('piecewise_curb_sampling')
                         or chart.metadata.get('radial_core_reflex_fallback') or chart.metadata.get('fixed_rim_compound_recovery')
                         or (group.physical_layout is not None and
@@ -410,11 +791,15 @@ class CompoundSurfaceBuilder:
                     initial_reconciliation_attempted = True
                     try:
                         adjusted, query, details = yield from self.correct_refined_grading_steps(
-                            mesh, field, refs, conditions, limit, self.max_cells - grass_cells)
+                            mesh, field, refs, conditions, limit, self.max_cells - grass_cells,
+                            chart_sample=chart_sample, previous=previous)
                         mesh, field = adjusted, query
                         initial_source_reconciliation = details
                     except ValueError as coupled_failure:
                         projection_failure += '; initial source reconciliation: ' + str(coupled_failure)
+                if initial_grade is not None and initial_source_reconciliation is None:
+                    raise
+            previous = None
         refinements = []
         deferred_projection_reconciliation = None
         for step in range(self.max_refinements + 1):
@@ -433,7 +818,7 @@ class CompoundSurfaceBuilder:
                     base, base_field, base_refs = projection_base
                     try:
                         mesh, field, details = yield from self.correct_refined_grading_steps(base, base_field, base_refs,
-                            conditions, limit, self.max_cells-grass_cells,entrance_recovery=True)
+                            conditions, limit, self.max_cells-grass_cells, entrance_recovery=True, chart_sample=chart_sample)
                     except ValueError as failure:
                         projection_failure += '; deferred coupled reconciliation: '+str(failure)
                     else:
@@ -443,14 +828,22 @@ class CompoundSurfaceBuilder:
                         refs, refinements = base_refs, []
                         break
                 detail = f'; height projection: {projection_failure}' if projection_failure else ''
-                raise ValueError('Compound surface needs a different chart to meet its physical slope limit' + detail)
+                raise CompoundPhysicalSlopeError(
+                    'Compound surface needs a different chart to meet its physical slope limit' + detail)
             refiner = QuadRefiner(self.patterns, max_cells=self.max_cells - grass_cells)
             mesh, remap = yield from refiner.refine_steps(mesh, selected, field)
             refs = {int(remap[node]): ref for node, ref in refs.items()}
-            mesh, improvement = yield from FixedRimQuality().improve_steps(mesh)
+            if step == 0 and not one_sided and self.rim_trial is not None:
+                original = len(chart.mesh.quads)
+                if original >= 2048 and 20 * len(mesh.quads) <= 21 * original:
+                    sparse_trial = self.rim_trial
+            if sparse_trial is None:
+                mesh, improvement = yield from FixedRimQuality().improve_steps(mesh)
+            else:
+                mesh, improvement = yield from sparse_trial.fit_steps(FixedRimQuality(), mesh, refinement=True)
             interior = np.ones(len(mesh.xyz), bool)
             interior[list(refs)] = False
-            if isinstance(field, BoundaryJetField):
+            if isinstance(field, (BoundaryJetField, QuadHeightField)):
                 mesh.xyz[interior, 2] = yield from field.evaluate_steps(mesh.xyz[interior, :2])
             else:
                 mesh.xyz[interior, 2] = field(mesh.xyz[interior, :2])
@@ -460,7 +853,8 @@ class CompoundSurfaceBuilder:
         refined_grading = None
         if quality['maximum_edge_ratio'] > 8.:
             mesh, field, refined_grading = yield from self.correct_refined_grading_steps(mesh, field, refs,
-                conditions, limit, self.max_cells - grass_cells)
+                conditions, limit, self.max_cells - grass_cells, entrance_recovery=self.source_heights,
+                chart_sample=chart_sample)
             quality = mesh.validate()
             if quality['maximum_edge_ratio'] > 8.:
                 raise ValueError('Refined compound surface needs better cell grading')
@@ -472,7 +866,7 @@ class CompoundSurfaceBuilder:
             # checks, even when its first sampled field is already below the
             # slope limit. Do this in physical metres before exaggeration.
             mesh, field, corner_seed_reconciliation = yield from self.correct_refined_grading_steps(
-                mesh, field, refs, conditions, limit, self.max_cells - grass_cells)
+                mesh, field, refs, conditions, limit, self.max_cells - grass_cells, chart_sample=chart_sample)
         finite_port_reconciliation = None
         if any(getattr(layout, 'finite_scope_ports', ()) or getattr(layout, 'finite_free_pads', ())
                for layout in layouts.values()):
@@ -481,7 +875,7 @@ class CompoundSurfaceBuilder:
             # even when the first boundary field is already below the slope
             # limit. Keep all original rim XYZ fixed during reconciliation.
             mesh, field, finite_port_reconciliation = yield from self.correct_refined_grading_steps(
-                mesh, field, refs, conditions, limit, self.max_cells - grass_cells)
+                mesh, field, refs, conditions, limit, self.max_cells - grass_cells, chart_sample=chart_sample)
         source_cycle_reconciliation = None
         # Advanced ordinary mouths own complete source prefixes too. Require
         # the same height/drainage/join reconciliation even below the slope cap.
@@ -501,15 +895,20 @@ class CompoundSurfaceBuilder:
             # plateau holes. Check drainage and every incoming tangent plane
             # even when its initial field already meets the slope bound.
             mesh, field, source_cycle_reconciliation = yield from self.correct_refined_grading_steps(
-                mesh, field, refs, conditions, limit, self.max_cells - grass_cells)
+                mesh, field, refs, conditions, limit, self.max_cells - grass_cells, chart_sample=chart_sample)
         fixed = np.zeros(len(mesh.xyz), bool)
         fixed[list(refs)] = True
+        island_drainage = None
+        if self.source_heights and group.physical_layout is None and chart.holes:
+            mesh, field, island_drainage = yield from self._drain_island_steps(
+                mesh, field, refs, fixed, conditions, limit, self.max_cells - grass_cells)
         body_guides, body_reconciliation = None, None
         if self.source_heights and getattr(group.physical_layout,'source_cycle_full_width_proof',None) is not None:
             from .source_body_heights import prepare_steps as prepare_source_body_steps
             from .source_body_references import BodyGuideLimits
             from .entrance_height_recovery import recover_steps
-            body_guides = yield from prepare_source_body_steps(context,group,mesh,refs,
+            body_guides = yield from prepare_source_body_steps(context,group,mesh,refs,proof_cache=proof_cache,
+                contact_cache=contact_cache,
                 limits=BodyGuideLimits(maximum_mesh_cells=min(50000,self.max_cells-grass_cells)))
             from .junction_bank_transitions import certify_body_domains
             certify_body_domains(body_guides,conditions)
@@ -523,20 +922,58 @@ class CompoundSurfaceBuilder:
                 except ProjectionIterationBudgetError as failure:
                     if not len(body_guides.core_nodes):
                         raise
-                    from .native_body_stencil_refinement import recover_steps as refine_body_steps
-                    mesh, refs, fixed, body_guides, body_reconciliation = yield from refine_body_steps(
-                        self, context, group, mesh, refs, conditions, field, body_guides, limit,
-                        self.max_cells-grass_cells, previous_failure=failure)
+                    from .native_body_stencil_refinement import NativeBodyStencilUnavailable, recover_steps as refine_body_steps
+                    try:
+                        mesh, refs, fixed, body_guides, body_reconciliation = yield from refine_body_steps(
+                            self, context, group, mesh, refs, conditions, field, body_guides, limit,
+                            self.max_cells-grass_cells, previous_failure=failure)
+                    except NativeBodyStencilUnavailable as refinement_failure:
+                        from .native_station_repair import recover_steps as repair_station_steps
+                        try:
+                            mesh, body_guides, body_reconciliation = yield from repair_station_steps(
+                                self, context, group, refs, conditions, field, body_guides, fixed, limit,
+                                self.max_cells-grass_cells)
+                        except ValueError as station_failure:
+                            raise station_failure from refinement_failure
             body_field = body_guides.physical_field(mesh,datum=field.datum,ceiling=field.ceiling)
             body_field.metadata = dict(field.metadata,**body_field.metadata)
             field = body_field
         publication_options = (dict(additional_slabs=body_guides.height_slabs)
             if body_guides is not None and body_guides.height_slabs is not None else {})
+        if any(k in chart.metadata for k in ('uneven_holes', 'tapered_islands', 'dense_exterior',
+                                             'shared_quad_blocks')):
+            publication_options['local_rounding'] = True
+        if chart.metadata.get('shared_quad_blocks'):
+            publication_options['joint_rounding'] = True
         yield
         mesh, field, publication = yield from self.correct_publication_steps(mesh,field,fixed,conditions,
             exaggeration=context.network.settings.exaggeration,limit=limit,
             max_cells=self.max_cells-grass_cells,**publication_options)
+        yield
+        warp_report = None
+        angular_region = 'angular_cuts' in chart.metadata
+        if (body_guides is None and (chart.metadata.get('chart_policy') == 'CompactRegionIslands' or angular_region)
+                and chart.metadata.get('source_width_visibility')):
+            from .region_smoothing import refine_steps as smooth_region
+            mesh, field, warp_report = yield from smooth_region(
+                mesh, field, fixed, group, refs, limit=limit,
+                exaggeration=context.network.settings.exaggeration, max_cells=self.max_cells-grass_cells,
+                angular=angular_region, spacing=context.network.settings.spacing,
+                regular_rows='regular_curb_rows' in chart.metadata)
+        if angular_region:
+            from .fan_curvature import check_graded_rim
+            check_graded_rim(mesh)
+            if context.network.settings.exaggeration:
+                from .publication_slopes import PublicationSlopeGuard
+                check_graded_rim(PublicationSlopeGuard().physical_buffer(
+                    mesh, field.datum, context.network.settings.exaggeration))
+        if body_guides is not None and chart.metadata.get('chart_policy') in ('CompactSingleIsland', 'CompactFan'):
+            from .island_warp import refine_steps as reduce_warp
+            mesh, warp_report = yield from reduce_warp(mesh, field, fixed, body_guides,
+                limit=limit, exaggeration=context.network.settings.exaggeration,
+                max_cells=self.max_cells-grass_cells)
         if body_guides is not None:
+            yield
             body_guides.assert_unchanged(mesh)
             body_field = body_guides.physical_field(mesh,datum=field.datum,ceiling=field.ceiling)
             body_field.metadata = dict(field.metadata,**body_field.metadata)
@@ -552,6 +989,16 @@ class CompoundSurfaceBuilder:
                    for q in (physical_quality, stored_quality)):
                 raise ValueError('One-sided physical surface fails unchanged pavement quality')
             one_sided_quality = dict(physical=physical_quality, stored=stored_quality)
+        if island_drainage is not None:
+            from .publication_slopes import PublicationSlopeGuard
+            flood = BoundaryDrainage(max_cells=self.max_cells - grass_cells)
+            if flood.fill(mesh, fixed)[1]['maximum_fill'] > 1e-6:
+                raise ValueError('Island pavement retains a depression after grading')
+            if context.network.settings.exaggeration:
+                stored = PublicationSlopeGuard.physical_buffer(
+                    mesh, field.datum, context.network.settings.exaggeration)
+                if flood.fill(stored, fixed)[1]['maximum_fill'] > 1e-6:
+                    raise ValueError('Stored island pavement retains a depression')
         from .hole_surfaces import build as build_hole_surface
         holes, hole_fields, hole_height_reports = {}, {}, {}
         for li, hole in chart.holes.items():
@@ -563,6 +1010,7 @@ class CompoundSurfaceBuilder:
             grass_cells += len(output.mesh.quads) - len(hole.mesh.quads)
         # Field construction and all checks use physical metres. Exaggeration
         # affects only the resulting inspection mesh, around the common datum.
+        yield
         slopes = mesh.slope_statistics()
         exaggeration = context.network.settings.exaggeration
         # The exact physical construction remains available to Bundle/query
@@ -589,6 +1037,7 @@ class CompoundSurfaceBuilder:
                  corner_seed_reconciliation=corner_seed_reconciliation,
                  finite_port_reconciliation=finite_port_reconciliation,
                  source_cycle_reconciliation=source_cycle_reconciliation,
+                 island_drainage=island_drainage,
                  **(dict(source_body_heights=dict(preparation=body_guides.ledger,
                      reconciliation=body_reconciliation)) if body_guides is not None else {}),
                  **(dict(source_height_conditions=True) if self.source_heights else {}),
@@ -597,6 +1046,7 @@ class CompoundSurfaceBuilder:
                       for row in getattr(boundary,'source_transitions',())])
                     if any(getattr(boundary,'source_transitions',()) for boundary in conditions) else {}),
                  publication_roundoff=publication,
+                 **(dict(island_warp=warp_report) if warp_report is not None else {}),
                  **(dict(one_sided_source_quality=one_sided_quality) if one_sided else {}),
                  refinements=refinements, total_quads=len(mesh.quads) + grass_cells,
                  construction=('bounded boundary jets with constrained quad heights' if projection or refined_grading else

@@ -5,11 +5,12 @@ controls and dimensions survive; additions get ordinary network IDs and explicit
 OSM provenance. No fillets, mesh samples or surface geometry are calculated here.
 The shared native constructor remains responsible for geometric acceptance.
 """
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 import math
 
 from .physical_ports import GroundSurfacePolicy
+from .boundary_spans import recovery_groups, shared_support
 
 
 class BoundaryContextError(ValueError):
@@ -53,15 +54,15 @@ class BoundarySupportPolicy:
 
 
 class BoundaryJunctionAdapter:
-    """Augment a snapshot atomically per authentic outside OSM node.
+    """Augment a snapshot atomically for each connected group of outside OSM nodes.
 
     The first implementation needs each missing leg's dimensions to be proven
     by a retained Section of the same OSM way, category and tags. It never
-    guesses a new way's width, extends a Bundle independently, or treats a
+    guesses a new way's width, detaches a Bundle terminal, or treats a
     grade-separated crossing as a ground junction. Insufficient adjacent source
     support is diagnosed rather than extrapolated or truncated to fit.
     """
-    policy = 'COMPLETE_ORIGINAL_BOUNDARY_JUNCTIONS_V1'
+    policy = 'COMPLETE_ORIGINAL_BOUNDARY_JUNCTIONS_V2'
 
     def __init__(self, design, category_properties, *, support=None, ground_passages=False):
         self.design = design
@@ -118,7 +119,30 @@ class BoundaryJunctionAdapter:
         # follow that direction, regardless of the original OSM way direction.
         return width,offset*(1 if leg['source_end']==0 else -1)
 
-    def _plan(self, snapshot, node, ids):
+    @staticmethod
+    def _bundle_anchor(snapshot, street, section, end):
+        bid = street.get('bundle_id')
+        if bid is None:
+            return None
+        bundle = snapshot.bundles.get(bid, {})
+        topology = bundle.get('topology', {})
+        members = [m for m in topology.get('members', ()) if m['street_id'] == street['id']]
+        if topology.get('status') != 'MAPPED' or len(members) != 1 or not members[0]['complete']:
+            raise BoundaryContextError('Outside recovery needs unbundled Streets or a mapped complete Bundle member')
+        member, = members
+        side = 'head' if bool(member['forward']) == (end == 0) else 'tail'
+        ordinal = member[side + '_order']
+        point = section['points'][0 if end == 0 else -1][:2]
+        free = [r for r in snapshot.junction_origins.get('free_endpoints', ()) if
+                r['endpoint'] == dict(street_id=street['id'], terminal_id=section['id'],
+                                      terminal_kind='Section', end=end)]
+        if (not 0 <= ordinal < len(bundle[side]) or bundle[side][ordinal] != street['id']
+                or math.dist(point, bundle[side + '_locations'][ordinal][:2]) > 1e-5
+                or len(free) != 1 or math.dist(point, free[0]['location'][:2]) > 1e-5):
+            raise BoundaryContextError('Bundle extent does not own the original clipped terminal')
+        return bid, side, ordinal
+
+    def _measure(self, snapshot, node):
         if node['topology_kind'] != 'JUNCTION' or not node.get('open_ends'):
             return None
         ends = node['open_ends']
@@ -141,6 +165,8 @@ class BoundaryJunctionAdapter:
             cut_by_leg[key] = end
         if set(cut_by_leg)-set(keys):
             raise BoundaryContextError('Prepared cut has no original outside leg')
+        if len(cut_by_leg) != len(node['incidences']):
+            raise BoundaryContextError('A clipped source leg lacks its original physical endpoint owner')
         arms = []
         for key,leg in zip(keys,node['legs']):
             if (leg['category'] not in self.categories or GroundSurfacePolicy.reason(
@@ -157,12 +183,14 @@ class BoundaryJunctionAdapter:
             if length <= 1e-6:
                 raise BoundaryContextError('Outside source leg has zero length')
             end = cut_by_leg.get(key)
+            anchor = None
             if end is not None:
                 street = snapshot.streets[end['street_id']]
-                if street['status'] != 'SUPPORTED' or street.get('bundle_id') is not None:
-                    raise BoundaryContextError('Outside junction needs supported unbundled source Streets')
+                if street['status'] != 'SUPPORTED':
+                    raise BoundaryContextError('Outside junction needs supported ground Streets')
                 section = self._sections(street)[0 if end['end']==0 else -1]
-                if section['id']!=end['section_id'] or street['endpoints'][end['end']] is not None:
+                anchor = self._bundle_anchor(snapshot, street, section, end['end'])
+                if section['id']!=end['section_id'] or (anchor is None and street['endpoints'][end['end']] is not None):
                     raise BoundaryContextError('Outside endpoint no longer has its recorded terminal ownership')
                 if section.get('clip_start' if end['end']==0 else 'clip_end',0.):
                     raise BoundaryContextError('Outside recovery conflicts with an explicit selection trim')
@@ -179,13 +207,10 @@ class BoundaryJunctionAdapter:
                 width,offset = float(section['width']),float(section.get('offset') or 0.)
             else:
                 width,offset = self._dimensions(snapshot,leg)
-                if any(n['osm_node_id']==leg['other_node_id'] and n['topology_kind']=='JUNCTION'
-                       for n in snapshot.clipped_source_context['nodes']):
-                    raise BoundaryContextError('Neighboring outside junctions need coordinated source support')
             radius = float(self.properties[leg['category']]['radius'])
             if not all(math.isfinite(v) for v in (width,offset,radius)) or min(width,radius)<=0:
                 raise BoundaryContextError('Outside junction has invalid width or corner radius')
-            arms.append(dict(leg=leg,end=end,width=width,offset=offset,radius=radius,
+            arms.append(dict(leg=leg,end=end,anchor=anchor,width=width,offset=offset,radius=radius,
                              angle=math.atan2(delta[1],delta[0])%math.tau,length=length))
         support = self.support.lengths(arms)
         # Only recover a node within its dimensional influence region. Distant
@@ -193,10 +218,18 @@ class BoundaryJunctionAdapter:
         influence = max(s+a['width']*.5+abs(a['offset']) for a,s in zip(arms,support))
         if node['boundary_distance_m'] > influence:
             return dict(status='OUTSIDE_INFLUENCE',osm_node_id=node['osm_node_id'],influence_m=influence)
+        for arm, distance in zip(arms, support):
+            arm['support'] = distance
+        return dict(status='ELIGIBLE', osm_node_id=node['osm_node_id'], arms=arms,
+                    position=position, ends=ends, influence_m=influence)
+
+    def _plan(self, snapshot, request, ids, measured, junction_ids, shared):
+        node = request['osm_node_id']
+        position = request['position']
         used = dict(ids)
-        jid = used['junction']; used['junction'] += 1
-        changed = {}; added = {}; ring = []; source_extensions = []
-        for arm,distance in zip(arms,support):
+        jid = junction_ids[node]
+        changed = {}; added = {}; ring = []; source_extensions = []; anchors = []
+        for arm in request['arms']:
             leg,end = arm['leg'],arm['end']
             if end is not None:
                 sid = end['street_id']
@@ -212,32 +245,50 @@ class BoundaryJunctionAdapter:
                 records = list(section['source_segments'])
                 records.insert(0,extension) if end['end']==0 else records.append(extension)
                 section['source_segments'] = tuple(records)
-                endpoints = list(street['endpoints']); endpoints[end['end']] = jid; street['endpoints'] = tuple(endpoints)
+                if arm['anchor']:
+                    anchors.append(arm['anchor'])
+                if street['endpoints'][end['end']] is None:
+                    endpoints = list(street['endpoints'])
+                    endpoints[end['end']] = jid
+                    street['endpoints'] = tuple(endpoints)
                 section_id = section['id']; terminal_end = end['end']
             else:
-                # Do not invent support beyond the adjacent retained segment.
-                if distance >= arm['length']-1e-4:
-                    raise BoundaryContextError('Outside leg needs more source context than its retained adjacent segment')
-                sid = used['street']; used['street'] += 1
-                section_id = used['section']; used['section'] += 1
-                fraction = distance/arm['length']
-                far = tuple(leg['other_position'])+(0.,)
-                start = float(leg['source_end']); stop = 1.-start
-                output_stop = start+fraction*(1 if start==0 else -1)
-                trim = arm['length']-distance
-                section = dict(kind='Section',id=section_id,points=(position,far),category=leg['category'],
-                    width=arm['width'],offset=arm['offset'],tags=deepcopy(leg['tags']),
-                    source_way_ids=[leg['source_way_id']],
-                    source_segments=((leg['source_way_id'],*leg['source_nodes'],start,stop),),
-                    clip_end=trim,
-                    width_origin='Retained same-way dimensions for bounded outside support')
-                added[sid] = dict(id=sid,items=[section],status='SUPPORTED',reason=None,
-                    endpoints=(jid,None),bundle_id=None,source_role='BOUNDARY_SUPPORT')
-                terminal_end = 0
-                source_extensions.append(dict(street_id=sid,section_id=section_id,
-                    source_way_id=leg['source_way_id'],source_nodes=leg['source_nodes'],
-                    source_interval=(start,stop),output_source_interval=(start,output_stop),
-                    support_length_m=distance,trim_end_m=trim))
+                span, through = shared_support(node, arm, measured)
+                other = leg['other_node_id']
+                key = leg['source_way_id'], *leg['source_nodes']
+                if through and key in shared:
+                    record = shared[key]
+                    sid, section_id, terminal_end = record['street_id'], record['section_id'], 1
+                else:
+                    sid = used['street']; used['street'] += 1
+                    section_id = used['section']; used['section'] += 1
+                    distance = span if through else arm['support']
+                    fraction = span / arm['length']
+                    far = tuple(leg['other_position'])+(0.,)
+                    if fraction != 1.:
+                        far = tuple(a + fraction*(b-a) for a,b in zip(position,far))
+                    start = float(leg['source_end'])
+                    direction = 1. if start == 0. else -1.
+                    stop = start + direction*fraction
+                    trim = span-distance
+                    section = dict(kind='Section',id=section_id,points=(position,far),category=leg['category'],
+                        width=arm['width'],offset=arm['offset'],tags=deepcopy(leg['tags']),
+                        source_way_ids=[leg['source_way_id']],
+                        source_segments=((leg['source_way_id'],*leg['source_nodes'],start,stop),),
+                        width_origin='Retained same-way dimensions for bounded outside support')
+                    if trim:
+                        section['clip_end'] = trim
+                    added[sid] = dict(id=sid,items=[section],status='SUPPORTED',reason=None,
+                        endpoints=(jid,junction_ids[other] if through else None),
+                        bundle_id=None,source_role='BOUNDARY_SUPPORT')
+                    terminal_end = 0
+                    record = dict(street_id=sid,section_id=section_id,source_way_id=leg['source_way_id'],
+                        source_nodes=leg['source_nodes'],source_interval=(start,stop),
+                        output_source_interval=(start,start+direction*distance/arm['length']),
+                        support_length_m=distance,trim_end_m=trim)
+                    if through:
+                        shared[key] = record
+                source_extensions.append(record)
             cid = used['connector']; used['connector'] += 1
             ring.append((arm['angle'],dict(connector_id=cid,item_id=sid,item_kind='Street',
                 leaving=terminal_end==0,endpoints=[dict(street_id=sid,end=terminal_end,
@@ -245,10 +296,10 @@ class BoundaryJunctionAdapter:
         if max(used.values()) >= 2**31:
             raise BoundaryContextError('Outside recovery exhausts network identity capacity')
         ring.sort(key=lambda row:row[0])
-        return dict(status='RESTORED',osm_node_id=node['osm_node_id'],junction_id=jid,
+        return dict(status='RESTORED',osm_node_id=node,junction_id=jid,
                     position=position,changed=changed,added=added,ids=used,
-                    ring=[r for _,r in ring],ends=ends,extensions=source_extensions,
-                    influence_m=influence)
+                    ring=[r for _,r in ring],ends=request['ends'],extensions=source_extensions,
+                    anchors=anchors,influence_m=request['influence_m'])
 
     def _junction(self, snapshot, plan):
         from .contracts import inputs
@@ -274,6 +325,81 @@ class BoundaryJunctionAdapter:
         inputs.validate(result)
         return result
 
+    def _install(self, snapshot, plan):
+        from .contracts import inputs
+        jid = plan['junction_id']
+        junction = self._junction(snapshot, plan)
+        # The physical constructor supports some angles beyond the local kernel.
+        local_reason = None
+        try:
+            inputs.validate_initial_scope(junction)
+        except ValueError as exc:
+            local_reason = str(exc)
+        origins = snapshot.junction_origins
+        origins['physical'].append(dict(junction_id=jid,location=plan['position'],ring=plan['ring'],
+            source_osm_node_id=plan['osm_node_id'],source_role='RECOVERED_ORIGINAL_OSM'))
+        replaced = {(e['street_id'],e['section_id'],e['end']) for e in plan['ends']}
+        origins['free_endpoints'] = [r for r in origins['free_endpoints'] if
+            (r['endpoint']['street_id'],r['endpoint']['terminal_id'],r['endpoint']['end']) not in replaced]
+        for street in plan['added'].values():
+            section, = street['items']
+            if 'clip_end' in section:
+                origins['selection_boundaries'].append(dict(endpoint=dict(
+                    street_id=street['id'],section_id=section['id'],end=1),trim_m=section['clip_end']))
+        snapshot.streets.update(plan['changed'])
+        snapshot.streets.update(plan['added'])
+        if local_reason is None:
+            snapshot.junctions[jid] = junction
+        snapshot.intersections[jid] = dict(id=jid,location=plan['position'],order=len(plan['ring']),
+            status='SUPPORTED' if local_reason is None else 'UNSUPPORTED',
+            streets=tuple(r['item_id'] for r in plan['ring']),reason=local_reason,
+            source_osm_node_id=plan['osm_node_id'],source_role='BOUNDARY_RECOVERY')
+        for bid, side, ordinal in plan['anchors']:
+            bundle = dict(snapshot.bundles[bid])
+            locations = list(bundle[side + '_locations'])
+            locations[ordinal] = plan['position'][:2]
+            bundle[side + '_locations'] = tuple(locations)
+            snapshot.bundles[bid] = bundle
+        record = {k:plan[k] for k in ('status','osm_node_id','junction_id','influence_m','extensions')}
+        record['local_kernel_scope_reason'] = local_reason
+        return record
+
+    def _recover_group(self, snapshot, group, measured, ids):
+        # Stage only changed source records. Reciprocal outside legs and Bundle
+        # locations become visible together after every junction has validated.
+        staged = copy(snapshot)
+        fields = ('streets', 'junctions', 'intersections', 'bundles', 'junction_origins')
+        for field in fields:
+            setattr(staged, field, dict(getattr(snapshot, field)))
+        for field in ('physical', 'free_endpoints', 'selection_boundaries'):
+            staged.junction_origins[field] = list(snapshot.junction_origins.get(field, ()))
+        ids = dict(ids)
+        junction_ids = {node: ids['junction']+i for i,node in enumerate(group)}
+        ids['junction'] += len(group)
+        shared, affected, records = {}, set(), []
+        for node in group:
+            plan = self._plan(staged, measured[node], ids, measured, junction_ids, shared)
+            records.append(self._install(staged, plan))
+            affected.update(bid for bid, _, _ in plan['anchors'])
+            ids = plan['ids']
+        if affected:
+            from .bundle_topology import PreparedBundleTopology
+            mapper = PreparedBundleTopology(self.categories)
+            for bid in affected:
+                bundle = staged.bundles[bid]
+                previous = bundle['topology']
+                current = mapper.read(bundle, self._all_streets(staged), origins=staged.junction_origins).report()
+                def roles(topology):
+                    return [(m['street_id'], m['forward'], m['complete'], m['head_order'], m['tail_order'])
+                            for m in topology['members']]
+                if (roles(current) != roles(previous) or
+                        current.get('interior_streets') != previous.get('interior_streets')):
+                    raise BoundaryContextError('Restoring an outside junction changed original Bundle membership')
+                bundle['topology'] = current
+        for field in fields:
+            setattr(snapshot, field, getattr(staged, field))
+        return ids, records
+
     def apply(self, snapshot):
         context = snapshot.clipped_source_context
         if not context:
@@ -288,56 +414,35 @@ class BoundaryJunctionAdapter:
             snapshot.issue('BoundaryJunction',-1,'BOUNDARY_CONTEXT_UNRESOLVED',
                            'Outside source context needs unambiguous original incidence before recovery')
             return
-        ids = self._next_ids(snapshot)
+        def unsupported(node, error):
+            report['nodes'].append(dict(status='UNSUPPORTED',osm_node_id=node,reason=str(error)))
+            snapshot.issue('BoundaryJunction',-1,'BOUNDARY_JUNCTION_UNSUPPORTED',str(node)+': '+str(error))
+
+        measured = {}
+        failed = set()
         for node in sorted(context['nodes'],key=lambda n:str(n['osm_node_id'])):
             try:
-                plan = self._plan(snapshot,node,ids)
-                if plan is None:
-                    continue
-                if plan['status'] != 'RESTORED':
-                    report['nodes'].append(plan); continue
-                # All validation precedes this commit. A failed node cannot
-                # leave half an intersection or consume persistent identities.
-                jid = plan['junction_id']
-                junction = self._junction(snapshot,plan)
-                # Physical incidence is authoritative even when the older
-                # local kernel's stricter angle domain cannot represent it.
-                # This matches ordinary Blosm preparation: the original-span
-                # planner can use the physical ring and prove its own guards.
-                from .contracts import inputs
-                local_reason = None
-                try:inputs.validate_initial_scope(junction)
-                except ValueError as exc:local_reason=str(exc)
-                origins = deepcopy(snapshot.junction_origins)
-                origins['physical'] = list(origins.get('physical',()))+[
-                    dict(junction_id=jid,location=plan['position'],ring=plan['ring'],
-                         source_osm_node_id=node['osm_node_id'],source_role='RECOVERED_ORIGINAL_OSM')]
-                replaced = {(e['street_id'],e['section_id'],e['end']) for e in plan['ends']}
-                origins['free_endpoints'] = [r for r in origins.get('free_endpoints',()) if
-                    (r['endpoint']['street_id'],r['endpoint']['terminal_id'],r['endpoint']['end']) not in replaced]
-                origins['selection_boundaries'] = list(origins.get('selection_boundaries',()))
-                for street in plan['added'].values():
-                    section, = street['items']
-                    # The actual OSM segment continues. Keep its full adjacent
-                    # control and declare an explicit metric context cut; this
-                    # endpoint is not an invented dead end or free-end alias.
-                    origins['selection_boundaries'].append(dict(endpoint=dict(
-                        street_id=street['id'],section_id=section['id'],end=1),trim_m=section['clip_end']))
-                snapshot.streets.update(plan['changed']); snapshot.streets.update(plan['added'])
-                if local_reason is None:snapshot.junctions[jid] = junction
-                snapshot.intersections[jid] = dict(id=jid,location=plan['position'],
-                    order=len(plan['ring']),status='SUPPORTED' if local_reason is None else 'UNSUPPORTED',
-                    streets=tuple(r['item_id'] for r in plan['ring']),reason=local_reason,
-                    source_osm_node_id=node['osm_node_id'],source_role='BOUNDARY_RECOVERY')
-                snapshot.junction_origins = origins
-                ids = plan['ids']
-                record = {k:plan[k] for k in ('status','osm_node_id','junction_id','influence_m','extensions')}
-                record['local_kernel_scope_reason'] = local_reason
-                report['nodes'].append(record)
-            except (BoundaryContextError,KeyError,TypeError,ValueError) as exc:
-                report['nodes'].append(dict(status='UNSUPPORTED',osm_node_id=node['osm_node_id'],reason=str(exc)))
-                snapshot.issue('BoundaryJunction',-1,'BOUNDARY_JUNCTION_UNSUPPORTED',
-                               str(node['osm_node_id'])+': '+str(exc))
+                request = self._measure(snapshot, node)
+                if request is not None:
+                    if request['status'] == 'ELIGIBLE':
+                        measured[node['osm_node_id']] = request
+                    else:
+                        report['nodes'].append(request)
+            except (KeyError, TypeError, ValueError) as exc:
+                failed.add(node['osm_node_id'])
+                unsupported(node['osm_node_id'], exc)
+        ids = self._next_ids(snapshot)
+        for group in recovery_groups(measured):
+            try:
+                if any(a['end'] is None and a['leg']['other_node_id'] in failed
+                       for node in group for a in measured[node]['arms']):
+                    raise BoundaryContextError('Neighboring outside junction has unresolved original source support')
+                ids, records = self._recover_group(snapshot, group, measured, ids)
+                report['nodes'].extend(records)
+            except (KeyError, TypeError, ValueError) as exc:
+                for node in group:
+                    unsupported(node, exc)
+        report['nodes'].sort(key=lambda row: str(row['osm_node_id']))
         report['status'] = 'PREPARED_WITH_UNSUPPORTED_CONTEXT' if any(
             n['status']=='UNSUPPORTED' for n in report['nodes']) else 'PREPARED'
         # Preserve previous attachment/remapping evidence while keeping the

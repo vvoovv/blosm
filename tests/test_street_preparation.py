@@ -122,6 +122,31 @@ class StreetPreparationTests(unittest.TestCase):
         self.assertEqual({sid for s in retained for sid in s.sourceWayIds},{'2','3'})
         self.assertTrue(all(s.s!=s.t and s.length>0 for s in retained))
 
+    def test_parallel_chains_assign_street_ids_independently_of_path_discovery(self):
+        from unittest.mock import patch
+        from blosm.way.item import bundle
+        for reverse in (False, True):
+            roads, branches, chains = [], [], []
+            for y in (0., 100.):
+                first = source((0., y), (40., y))
+                second = source((40., y), (80., y))
+                roads.extend((first, second))
+                branches.append(source((40., y), (40., y + 25.)))
+                chains.append([(road.src, road.dst, road) for road in (first, second)])
+            waymap = graph(roads + branches)
+            nodes = [node for _, node in waymap.iterNodes(Intersection)]
+            for node in nodes:
+                node.processIntersection()
+            manager = SimpleNamespace(streets={s.id:s for s in roads + branches},
+                majorIntersections={n.location:n for n in nodes if n.startConnector}, minorIntersections={})
+            group = bundle.StreetGroup(roads.copy())
+            membership = {p:[group.id] for road in roads for p in (road.src, road.dst)}
+            with patch.object(bundle, 'find_paths', return_value=chains[::-1] if reverse else chains):
+                bundle.mergePseudoMinors(manager, group, membership)
+            ordered = sorted(group, key=lambda road: road.id)
+            self.assertEqual([road.src for road in ordered], [roads[0].src, roads[2].src])
+            self.assertEqual([road.dst for road in ordered], [roads[1].dst, roads[3].dst])
+
     def test_parallel_chain_keeps_its_outer_connectors_and_free_ends(self):
         from blosm.way.item.bundle import StreetGroup, mergePseudoMinors
         for count in (2, 3):

@@ -10,13 +10,18 @@ from types import SimpleNamespace
 import math
 import numpy as np
 from .compounds import rim_label
-from .conditions import CurbEdge
+from .conditions import CurbEdge, native_profile_edge
 from .model import Key
 from .paths import right
+from .updates import drain_steps
 
 
-class SourceCurbConditionUnavailable(ValueError):
-    """A physical curb lacks the explicit source provenance for this policy."""
+from .native_curb_rules import (NativeCurbRules, _SourceRule, _native_gradient, _NativeCoordinateRule,
+    SourceCurbConditionUnavailable, _corner_slopes, _needs_exact_station_ledger)
+
+
+class UnanchoredClosedCurb(SourceCurbConditionUnavailable):
+    """A closed curve has no surviving anchor and needs a proved grade."""
 
 
 class _CurbJoinFailure(ValueError):
@@ -33,59 +38,12 @@ class SourceJetDirectionError(_CurbJoinFailure):
     """A retained source jet points outside its generated corner chain."""
 
 
-def _needs_exact_station_ledger(path):
-    paths = tuple(piece.path for piece in path.pieces) if hasattr(path, 'pieces') else (path,)
-    return any(value.exact and np.max(abs(np.linalg.norm(value.normals, axis=1)-1.)) > 1e-10
-               for value in paths)
-
-
-def _corner_slopes(corner):
-    return tuple(float(np.linalg.norm(approach.physical_gradient(max(0., station), q)))
-                 for approach, station, q in zip((corner.first, corner.second), corner.stations, (-1., 1.)))
-
-
 class _Anchor:
     def __init__(self, height, gradient):
         self.height, self.gradient = float(height), np.asarray(gradient)
 
     def sample(self, t):
         return self.height, self.gradient
-
-
-class _SourceRule:
-    def __init__(self, curve, first, last, z0, z1, k0, k1, phase=(0., 1.), *, corner_fragment=False):
-        self.first, self.last = float(first), float(last)
-        self.z0, self.z1, self.k0, self.k1 = map(float, (z0, z1, k0, k1))
-        self.phase = tuple(map(float, phase))
-        self.corner_fragment = bool(corner_fragment)
-        self.source_anchor = (not corner_fragment or last <= phase[0]+1e-10 or first >= phase[1]-1e-10
-            or abs(z0-z1) <= 1e-10 and abs(k0-k1) <= 1e-10)
-        if (not all(map(math.isfinite, (*phase, first, last, z0, z1, k0, k1)))
-                or not 0. <= first < last <= 1.+1e-9
-                or not 0. <= phase[0] < phase[1] <= 1.+1e-9 or min(k0, k1) < 0.):
-            raise ValueError('Source curb condition has invalid finite height/jet parameters')
-        self.length = float(curve.length)
-        points = np.asarray(curve(np.asarray((first, last))))
-        tangent = points[1]-points[0]
-        if not self.length > 0. or not np.isfinite(points).all() or np.linalg.norm(tangent) <= 1e-10:
-            raise ValueError('Source curb condition lost its finite physical chord')
-        self.tangent = tangent/np.linalg.norm(tangent)
-
-    def polynomial_breaks(self):
-        # Clamping the quintic at the contacts creates a constant branch
-        # on each lead, even when a source chord straddles the contact.
-        return tuple((contact-self.first)/(self.last-self.first) for contact in self.phase
-                     if self.first < contact < self.last)
-
-    def sample(self, t):
-        at = self.first+np.asarray(t)*(self.last-self.first)
-        first, last = self.phase
-        v = np.clip((at-first)/(last-first), 0., 1.)
-        weight = v**3*(10.+v*(-15.+6.*v))
-        height = self.z0+weight*(self.z1-self.z0)
-        inward = self.k0+weight*(self.k1-self.k0)
-        along = (self.z1-self.z0)*30.*v*v*(1.-v)**2/((last-first)*self.length)
-        return height, along[..., None]*self.tangent-inward[..., None]*right(self.tangent)
 
 
 class _FieldRule:
@@ -192,149 +150,6 @@ class _OffsetRule:
         gradient = np.asarray([approach.physical_gradient(float(value), self.q)
                                for value in np.asarray(station).reshape(-1)])
         return height, gradient.reshape(np.asarray(t).shape+(2,))
-
-
-def _native_gradient(path,profile,station,side,*,interval=None):
-    """Exact native profile covector, with an explicit one-sided Exact domain.
-
-    A Smooth offset has tangent parallel to its centreline and a unit normal.
-    Exact normals interpolate the authored miter vectors; their derivative is
-    constant on each original segment. A stencil across a control knot would
-    mix different source Jacobians rather than evaluate either source piece.
-    """
-    at=np.asarray(station)
-    normal=path.frame(at)[2]
-    if not path.exact:
-        return profile.derivative(side)*normal/(.5*path.section.width)
-    if interval is None:
-        index=np.clip(np.searchsorted(path.knots,at,side='right')-1,0,len(path.chords)-1)
-    else:
-        low,high=sorted(map(float,interval))
-        index=int(np.clip(np.searchsorted(path.knots,.5*(low+high),side='right')-1,
-                          0,len(path.chords)-1))
-        tolerance=8.*np.spacing(max(1.,path.length))
-        if low<path.knots[index]-tolerance or high>path.knots[index+1]+tolerance:
-            raise SourceCurbConditionUnavailable('Exact native jet crosses an unretained original segment')
-    offset=path.section.offset+.5*path.section.width*side
-    velocity=(path.directions[index]+offset*(path.normals[index+1]-path.normals[index])/
-              np.asarray(path.chords[index])[...,None])
-    covector=right(velocity)
-    denominator=np.sum(covector*(.5*path.section.width*normal),axis=-1)
-    if np.any(abs(denominator)<=1e-10):
-        raise ValueError('Original native bank has a singular physical profile frame')
-    return profile.derivative(side)*covector/denominator[...,None]
-
-
-class _NativeCoordinateRule:
-    """Actual bank sides/stations from an explicit physical vertex ledger.
-
-    A closed strip is split into convenient curve intervals. Either interval
-    can include parts of both banks, so its curve index is not a bank identity.
-    """
-    corner_fragment=False
-    source_anchor=True
-
-    def __init__(self,context,curve,first,last,*,source_knots=None):
-        from .source_curb_coordinates import CurbCoordinates
-        coordinates=getattr(curve,'source_coordinates',None)
-        if type(coordinates) is not CurbCoordinates:
-            raise SourceCurbConditionUnavailable('Native curb needs its explicit original coordinate ledger')
-        coordinates.validate(curve.points,context)
-        self.first,self.last=float(first),float(last)
-        if (not np.isfinite((first,last)).all() or not 0.<=first<last<=1.+1e-9):
-            raise ValueError('Native curb needs one finite increasing boundary interval')
-        self.curve=curve
-        low,high=np.asarray((first,last))*curve.length
-        begin=max(0,int(np.searchsorted(curve.stations,low,side='right')-1))
-        end=min(len(curve.stations)-1,int(np.searchsorted(curve.stations,high,side='left')))
-        records=[]
-        for edge in range(begin,end):
-            a,b=curve.stations[edge:edge+2]
-            for piece in coordinates.edge_sources(edge):
-                p0=a+piece.first_fraction*(b-a);p1=a+piece.last_fraction*(b-a)
-                if min(high,p1)<=max(low,p0)+1e-12:continue
-                side=piece.authored_side
-                expected=piece.path.section.offset+.5*piece.path.section.width*(side or 0)
-                if (side not in (-1,1) or abs(piece.first_offset-expected)>1e-8
-                        or abs(piece.last_offset-expected)>1e-8):
-                    raise SourceCurbConditionUnavailable('Physical curb interval crosses a source cap or non-bank offset')
-                sid=piece.path.section.id
-                if piece.path is not context[Key('path',sid)]:
-                    raise ValueError('Native curb changed original Path identity')
-                records.append((float(p0),float(p1),piece.path,context[Key('profile',sid)],
-                                piece.first_station,piece.last_station,side))
-        if not records or records[0][0]>low+1e-9 or records[-1][1]<high-1e-9:
-            raise SourceCurbConditionUnavailable('Native curb interval has incomplete finite parameter coverage')
-        if any(abs(a[1]-b[0])>1e-9 for a,b in zip(records,records[1:])):
-            raise SourceCurbConditionUnavailable('Native curb interval skips a real source parameter range')
-        levels=[profile.datum+float(profile.value(side)) for _,_,_,profile,_,_,side in records]
-        if max(levels)-min(levels)>1e-10:
-            raise SourceCurbConditionUnavailable('Adjacent native curb pieces have incompatible source heights')
-        self.records=tuple(records)
-        self.ends=np.array([record[1] for record in records])
-        self.z0=self.z1=levels[0]
-        cache={} if source_knots is None else source_knots
-        breaks=[]
-        # Multiplication by curve.length can recover a stored chord endpoint
-        # a few ulps away. Only this representation roundoff is canonicalized;
-        # no physical edge or original source control is removed or resampled.
-        roundoff=8.*np.spacing(max(1.,curve.length))
-        for p0,p1,path,_,s0,s1,_ in records:
-            if s0==s1:
-                raise SourceCurbConditionUnavailable('Native bank interval has no finite source progress')
-            if path not in cache:
-                knots=np.asarray(path.station(path.knots))
-                knots.flags.writeable=False
-                cache[path]=knots
-            knots=cache[path]
-            a,b=sorted((s0,s1))
-            inside=knots[(knots>a)&(knots<b)]
-            metric=p0+(inside-s0)*(p1-p0)/(s1-s0)
-            for value in (*metric,p0,p1):
-                if low+roundoff<value<high-roundoff:
-                    breaks.append(float((value-low)/(high-low)))
-        self._polynomial_breaks=tuple(sorted(set(breaks)))
-
-    def polynomial_breaks(self):
-        """Exact source-piece boundaries in this physical chord's local t."""
-        return self._polynomial_breaks
-
-    def sample_piece(self,t,first,last):
-        """Sample one declared branch, including its one-sided endpoint jets."""
-        boundaries=(0.,*self._polynomial_breaks,1.)
-        if (first not in boundaries or last not in boundaries or not first<last
-                or any(first<value<last for value in self._polynomial_breaks)):
-            raise SourceCurbConditionUnavailable('Native polynomial branch must retain every declared source piece')
-        t=np.asarray(t)
-        if not np.isfinite(t).all() or np.any(t<0.) or np.any(t>1.):
-            raise ValueError('Native polynomial samples need finite local branch parameters')
-        metric=(self.first+(first+t*(last-first))*(self.last-self.first))*self.curve.length
-        middle=(self.first+.5*(first+last)*(self.last-self.first))*self.curve.length
-        index=int(np.clip(np.searchsorted(self.ends,middle,side='right'),0,len(self.records)-1))
-        p0,p1,path,profile,s0,s1,side=self.records[index]
-        tolerance=8.*np.spacing(max(1.,self.curve.length))
-        if np.any(metric<p0-tolerance) or np.any(metric>p1+tolerance):
-            raise SourceCurbConditionUnavailable('Native polynomial branch crosses an original Route seam')
-        station=s0+np.clip((metric-p0)/(p1-p0),0.,1.)*(s1-s0)
-        ends=(self.first+np.asarray((first,last))*(self.last-self.first))*self.curve.length
-        interval=s0+np.clip((ends-p0)/(p1-p0),0.,1.)*(s1-s0)
-        height=np.full(t.shape,profile.datum+profile.value(side))
-        return height,_native_gradient(path,profile,station,side,interval=interval)
-
-    def sample(self,t):
-        if not self._polynomial_breaks:
-            return self.sample_piece(t,0.,1.)
-        shape=np.asarray(t).shape
-        metric=(self.first+np.asarray(t)*(self.last-self.first)).reshape(-1)*self.curve.length
-        indices=np.clip(np.searchsorted(self.ends,metric,side='right'),0,len(self.records)-1)
-        heights=np.empty(len(metric));gradients=np.empty((len(metric),2))
-        for i in np.unique(indices):
-            selected=indices==i
-            first,last,path,profile,s0,s1,side=self.records[int(i)]
-            station=s0+np.clip((metric[selected]-first)/(last-first),0.,1.)*(s1-s0)
-            heights[selected]=profile.datum+profile.value(side)
-            gradients[selected]=_native_gradient(path,profile,station,side)
-        return heights.reshape(shape),gradients.reshape(shape+(2,))
 
 
 def _owned_connector_rule(resolver,source,curve,first,last,record):
@@ -492,9 +307,17 @@ class _MappedRule:
             # explicit source-span ledger when that ledger supplies all real
             # anchors. A missing/mixed end remains an explicit failure.
             rules = resolver.chain_rules(curve.source_spans, original, False, before=before, after=after)
-            cached = stations, stations[positions], rules
+            # Every chord of this carrier uses the same inverse map. Keep
+            # the original exact-parameter tie break (last source knot wins).
+            old_at = stations[positions]
+            mapped = np.interp(stations, old_at, curve.stations)
+            anchors = {float(x/curve.length): (float(x), float(y))
+                       for x, y in zip(curve.stations, old_at)}
+            anchors.update((float(x/curve.length), (float(x), float(y)))
+                           for x, y in zip(mapped, stations))
+            cached = stations, old_at, rules, mapped, anchors
             resolver.mapped[owner, index] = cached
-        self.old_stations, self.old_at, self.rules = cached
+        self.old_stations, self.old_at, self.rules, self._mapped, self._anchors = cached
         middle = .5*(first+last)*curve.length
         edge = int(np.clip(np.searchsorted(curve.stations, middle, side='right')-1, 0, len(curve.points)-2))
         delta = curve.points[edge+1]-curve.points[edge]
@@ -550,13 +373,8 @@ class _MappedRule:
         old_low,old_high=map(float,np.interp((low,high),self.curve.stations,self.old_at))
         # Exact published table parameters identify their original construction
         # knots. No distance or near-equality test creates an extra alias.
-        table=list(zip(self.curve.stations,self.old_at))
-        table.extend((float(np.interp(original,self.old_at,self.curve.stations)),float(original))
-                     for original in self.old_stations)
-        for current,original in table:
-            parameter=float(current/self.curve.length)
-            if self.first==parameter:low,old_low=float(current),float(original)
-            if self.last==parameter:high,old_high=float(current),float(original)
+        low, old_low = self._anchors.get(self.first, (low, old_low))
+        high, old_high = self._anchors.get(self.last, (high, old_high))
         anchors={0.:(low,old_low,None),1.:(high,old_high,None)}
 
         def add(current,original,child=None):
@@ -568,11 +386,16 @@ class _MappedRule:
                 raise ValueError('Mapped source rule has unrepresentable distinct construction knots')
             anchors[parameter]=(float(current),float(original),child)
 
-        for current,original in zip(self.curve.stations,self.old_at):
-            add(float(current),float(original))
-        for original in self.old_stations:
-            if old_low<original<old_high:
-                add(float(np.interp(original,self.old_at,self.curve.stations)),float(original))
+        # Only interior knots can add a branch. Preserve carrier-before-source
+        # ordering, including when a native seam coincides with a retained knot.
+        a = self.curve.stations.searchsorted(low, side='right')
+        b = self.curve.stations.searchsorted(high, side='left')
+        for current, original in zip(self.curve.stations[a:b], self.old_at[a:b]):
+            add(float(current), float(original))
+        a = self.old_stations.searchsorted(old_low, side='right')
+        b = self.old_stations.searchsorted(old_high, side='left')
+        for current, original in zip(self._mapped[a:b], self.old_stations[a:b]):
+            add(float(current), float(original))
         begin=max(0,int(np.searchsorted(self.old_stations,old_low,side='right')-1))
         finish=min(len(self.rules),int(np.searchsorted(self.old_stations,old_high,side='left'))+1)
         for index in range(begin,finish):
@@ -635,28 +458,31 @@ class _MappedRule:
         return np.asarray(height).reshape(shape),mapped.reshape(shape+(2,))
 
 
-class SourceCurbConditions:
-    def __init__(self, context, group, *, maximum_slope=None):
-        if maximum_slope is not None and (isinstance(maximum_slope, (bool, np.bool_))
-                or not isinstance(maximum_slope, (int, float, np.integer, np.floating))
-                or not math.isfinite(maximum_slope) or maximum_slope <= 0.):
-            raise ValueError('Source curb transition needs its positive finite physical slope limit')
-        self.context, self.group = context, group
-        self.sources = {source.region.owner: source for source in group.footprints}
-        self.cache, self.mapped, self.native_knots = {}, {}, {}
-        self.one_sided_profiles = {}
-        self.native_ends = {}
-        self.maximum_slope, self.transitions = maximum_slope, []
+class SourceCurbConditions(NativeCurbRules):
+    hidden_profiles = frozenset()
 
     def _endpoint(self, rule, end):
         # Each native piece owns its one-sided gradient even where two curbs
         # meet at the same XY. The cache lives only for this boundary assembly.
-        if type(rule) is not _NativeCoordinateRule:
+        cached = self.native_ends.get((id(rule), end))
+        if cached is not None:
+            return cached[1]
+        from .conditions import ProfileEdge
+        from .source_offset_rules import SourceCurvePieces, SourceOffsetRule
+        if type(rule) not in (_NativeCoordinateRule, _SourceRule, _MappedRule,
+                              ProfileEdge, CurbEdge, SourceCurvePieces, SourceOffsetRule):
             return rule.sample(end)
-        key = rule, end
+        key = id(rule), end
         if key not in self.native_ends:
-            self.native_ends[key] = rule.sample(end)
-        return self.native_ends[key]
+            # Retain the rule so its identity cannot be recycled during a retry.
+            if (type(rule) is CurbEdge and rule.first_height == rule.last_height
+                    and rule.first_slope == rule.last_slope and 0. <= rule.first_station < rule.last_station <= rule.length < np.inf):
+                x, y = rule.tangent
+                item = np.float64(rule.first_height), np.array([0.*x-rule.first_slope*y, 0.*y-rule.first_slope*(-x)])
+            else:
+                item = rule.sample(end)
+            self.native_ends[key] = rule, item
+        return self.native_ends[key][1]
 
     def derived_rule(self, curve, first, last, depth=0):
         """Follow only declared finite piece maps; never fit another source."""
@@ -677,7 +503,7 @@ class SourceCurbConditions:
             corner=curve.corner
             a,b=corner.first,corner.second
             z0,z1=a.profile.datum+float(a.profile.value(-1.)),b.profile.datum+float(b.profile.value(1.))
-            k0,k1=_corner_slopes(corner)
+            k0,k1=self._slopes(corner)
             if curve.circle_interval is not None:
                 from .source_offset_rules import SourceCurvePieces,SourceOffsetRule
                 declared=curve.circle_interval;declared.validate(curve.original_prepared_curve,corner)
@@ -733,6 +559,11 @@ class SourceCurbConditions:
             return self.derived_rule(piece, max(0., (low-begin)/piece.length),
                                      min(1., (high-begin)/piece.length), depth+1)
         from .local_width_continuation import LocalBank, LocalTransition, TransitionHeight
+        from .bank_arc_pair import BankArcPair
+        if isinstance(curve, BankArcPair):
+            corner = curve.corner
+            return _SourceRule(curve, first, last, corner.first.profile.datum,
+                               corner.second.profile.datum, *self._slopes(corner), corner_fragment=True)
         if isinstance(curve, LocalBank):
             from .source_offset_rules import SourceOffsetRule
             return SourceOffsetRule(self.context, curve, first, last)
@@ -747,59 +578,84 @@ class SourceCurbConditions:
             z0, z1 = a.profile.datum+float(a.profile.value(-1.)), b.profile.datum+float(b.profile.value(1.))
             if isinstance(curve, _CertifiedContinuation) and abs(z0-z1) > 1e-10:
                 raise SourceCurbConditionUnavailable('Mixed-height polynomial core needs its explicit physical speed/jet map')
-            k0, k1 = _corner_slopes(corner)
+            k0, k1 = self._slopes(corner)
             return _SourceRule(curve, first, last, z0, z1, k0, k1, corner_fragment=True)
         from .intersections import BoundaryCurve
         if isinstance(curve, BoundaryCurve):
-            from .source_offset_rules import whole_original_curve
-            complete=whole_original_curve(self.context,self.group,self.sources,curve)
-            corner = curve.corner
-            a, b = corner.first, corner.second
-            z0, z1 = a.profile.datum+float(a.profile.value(-1.)), b.profile.datum+float(b.profile.value(1.))
-            k0, k1 = _corner_slopes(corner)
-            phase = ((float(curve.lengths[1]/curve.length), float(curve.lengths[2]/curve.length))
-                     if corner.center is not None else (0., 1.))
-            if corner.center is not None:
-                low, high = first*curve.length, last*curve.length
-                for index, begin, end in ((0, 0., curve.lengths[1]),
-                                           (1, curve.lengths[2], curve.lengths[3])):
-                    if end > begin and low >= begin-1e-10 and high <= end+1e-10:
-                        approach, parameters, cumulative, offset = curve.leads[index]
-                        lead = SimpleNamespace(approach=approach, parameters=parameters,
-                            cumulative=cumulative, offset=offset, length=float(end-begin))
-                        from .source_offset_rules import SourceOffsetRule
-                        return SourceOffsetRule(self.context,lead, max(0., (low-begin)/lead.length),
-                                                min(1., (high-begin)/lead.length))
-                if (any(first+1e-10 < contact < last-1e-10 for contact in phase)
-                        and (complete or any(hasattr(approach,'field') or _needs_exact_station_ledger(approach.path)
-                                             for approach in (a,b)))):
-                    from .source_offset_rules import SourceCurvePieces,SourceOffsetRule
-                    bounds=(first,*(value for value in phase if first<value<last),last)
-                    pieces=[]
-                    for u,v in zip(bounds,bounds[1:]):
-                        middle=.5*(u+v)
-                        if phase[0]<middle<phase[1]:
-                            rule=_SourceRule(curve,u,v,z0,z1,k0,k1,phase,corner_fragment=not complete)
-                        else:
-                            index=0 if middle<phase[0] else 1
-                            begin,end=(0.,curve.lengths[1]) if index==0 else tuple(curve.lengths[2:4])
-                            approach,parameters,cumulative,offset=curve.leads[index]
-                            lead=SimpleNamespace(approach=approach,parameters=parameters,
-                                cumulative=cumulative,offset=offset,length=float(end-begin))
-                            rule=SourceOffsetRule(self.context,lead,
-                                max(0.,(u*curve.length-begin)/lead.length),
-                                min(1.,(v*curve.length-begin)/lead.length))
-                        pieces.append((u,v,rule))
-                    return SourceCurvePieces(first,last,pieces)
-            return _SourceRule(curve, first, last, z0, z1, k0, k1, phase, corner_fragment=not complete)
+            return self._boundary_rule(curve, first, last)
         return None
 
+    def _scope_lead(self, owner, index, curve, first, last):
+        """Distinguish a cut-to-mouth transition from the native support banks."""
+        from .finite_scope_spurs import FiniteScopeSpurPort
+        from .source_offset_rules import SourceOffsetRule
+        layout = self.group.physical_layout
+        ports = getattr(layout, 'finite_scope_ports', ())
+        if (len(self.group.members) != 1 or len(ports) != 1
+                or not isinstance(ports[0], FiniteScopeSpurPort)):
+            raise SourceCurbConditionUnavailable('Scope lead needs a unique physical spur')
+        port = ports[0]
+        wide, spur = port.wide, port.spur
+        site = self.group.members[0]
+        if (curve.wide is not wide or 1-spur.end not in spur.source.scope_ends
+                or not 0. < port.cut_station < port.wide_station <= wide.length):
+            raise SourceCurbConditionUnavailable('Scope lead lost its finite road or cut')
+        for arm in (wide, spur):
+            if (arm.profile != self.context[Key('profile', arm.source.id)].oriented(arm.end)
+                    or any(p.path is not self.context[Key('path', p.section.id)]
+                           for p in arm.path.pieces)):
+                raise SourceCurbConditionUnavailable('Scope lead lost its original profile or route')
+        a, b = curve.corner.first, curve.corner.second
+        if owner == Key('scope_ground_support', site.id):
+            side = 1. if index == 0 else -1.
+            bounds = (0., port.wide_station) if index == 0 else (port.wide_station, 0.)
+            if (index not in (0, 1) or a is not wide or b is not wide
+                    or curve.side != side or (curve.start, curve.finish) != bounds):
+                raise SourceCurbConditionUnavailable('Scope support lost its original bank interval')
+            # The producer interpolates stations affinely, even on a bent route.
+            native = SimpleNamespace(approach=wide, parameters=np.array(bounds),
+                cumulative=np.array((0., curve.length)), length=curve.length,
+                offset=wide.offset + .5*side*wide.width)
+            return SourceOffsetRule(self.context, native, first, last)
+
+        wide_first = a is wide
+        side = -1. if wide_first else 1.
+        bounds = (port.wide_station, port.cut_station)
+        if (owner != site or index != 0 or layout.boundaries[0] is not curve
+                or (a if wide_first else b) is not wide or (b if wide_first else a) is not port
+                or curve.side != side or port.outer_side != side
+                or (curve.start, curve.finish) != (bounds if wide_first else bounds[::-1])):
+            raise SourceCurbConditionUnavailable('Scope lead lost its original cut-to-mouth interval')
+        level = wide.profile.datum + float(wide.profile.value(side))
+        cut = port.point(0., -.5*side*port.width)
+        if (np.linalg.norm(curve(float(wide_first))-cut) > 1e-7
+                or abs(port.profile.datum + float(port.profile.value(-side)) - level) > 1e-10
+                or np.linalg.norm(port.physical_gradient(0., -side)) > 1e-10):
+            raise SourceCurbConditionUnavailable('Scope lead needs a stationary level cut contact')
+        slope = float(np.linalg.norm(wide.physical_gradient(port.wide_station, side)))
+        slopes = (slope, 0.) if wide_first else (0., slope)
+        return _SourceRule(curve, first, last, level, level, *slopes)
+
     def source_rule(self, owner, index, first, last):
+        return self._source_rule(owner, index, first, last, None)
+
+    def _source_rule(self, owner, index, first, last, verified_parents, chords=None):
         key = owner, index, float(first), float(last)
         if key in self.cache:
             return self.cache[key]
         source = self.sources[owner]
         curve = source.layout.boundaries[index]
+        from .intersections import BoundaryCurve
+        if (type(curve) is BoundaryCurve and owner.kind == 'intersection'
+                and getattr(source.layout, 'source_owned_connector_fillet', None) is None
+                and getattr(source.layout, 'source_bank_fillet', None) is None
+                and getattr(source.layout, 'generated_junction_area', None) is None
+                and not getattr(source.layout, 'terminal_merged_port', None)
+                and not any(hasattr(curve, k) for k in ('free_cap_banks', 'one_sided_edges', 'source_spans'))):
+            points = chords.get((id(curve), first, last)) if chords else None
+            result = self._boundary_rule(curve, first, last, points)
+            self.cache[key] = result
+            return result
         from .retained_arc_fillets import RetainedArcFillet,OriginalAnalyticalCircleCurve
         from .source_bank_reconciliation import PreparedBankFillet
         from .source_owned_connector_fillets import PreparedOwnedConnectorFillet
@@ -810,6 +666,8 @@ class SourceCurbConditions:
         from .arc_lead_joins import ArcLeadJoin
         from .exposed_bank_joins import BankJoin
         from .bundle_crest_roots import CrestEnvelope
+        from .finite_scope_compounds import ScopeBankCurb, scope_bank_transition
+        from .finite_scope_spurs import ScopeCurbLead
         crest=getattr(source.layout,'generated_junction_area',None)
         if hasattr(curve, 'free_cap_banks'):
             from .finite_free_caps import OwnedFiniteFreeCap
@@ -863,15 +721,24 @@ class SourceCurbConditions:
                 from .displaced_corner_authority import original_parent_corner
                 node=next((item for item in self.context.network.intersections
                            if item.key==getattr(parent_source.layout,'original_junction',None)),None)
-                if node is None or node.key not in self.group.members or not original_parent_corner(self,node,parent.original_corner):
+                if node is None or node.key not in self.group.members:
                     raise SourceCurbConditionUnavailable('Retained arc lost its actual parent source/profile authority')
+                # The authority proof uses the node and the original corner,
+                # independent of the sampled subinterval. Keep exact identities
+                # only for this chain. All per-span contact checks still run.
+                token = (id(node), id(parent.original_corner))
+                if verified_parents is None or token not in verified_parents:
+                    if not original_parent_corner(self, node, parent.original_corner):
+                        raise SourceCurbConditionUnavailable('Retained arc lost its actual parent source/profile authority')
+                    if verified_parents is not None:
+                        verified_parents.add(token)
                 low,high=sorted(parent.exposed_circle_parameters)
                 if not low<=parent.analytical_contact_parameter<=high:
                     raise SourceCurbConditionUnavailable('Retained arc height contact leaves its finite parent')
                 c=parent.original_corner
                 heights.extend((c.first.profile.datum+float(c.first.profile.value(-1.)),
                                 c.second.profile.datum+float(c.second.profile.value(1.))))
-                k0,k1=_corner_slopes(c);t=parent.analytical_contact_parameter
+                k0,k1=self._slopes(c);t=parent.analytical_contact_parameter
                 weight=t**3*(10.+t*(-15.+6.*t));slopes.append(k0+weight*(k1-k0))
             # Constant true parent levels cover zero road blocks and genuine
             # inner peaks. Mixed generated crossing values are never hard.
@@ -929,8 +796,26 @@ class SourceCurbConditions:
                         self.one_sided_profiles[owner,i] = level, 0., 0., (0.,1.)
             z,k0,k1,phase = self.one_sided_profiles[profile_key]
             result = _SourceRule(curve,first,last,z,z,k0,k1,phase)
+        elif isinstance(curve, ScopeCurbLead):
+            result = self._scope_lead(owner, index, curve, first, last)
+        elif isinstance(curve,ScopeBankCurb):
+            result = _NativeCoordinateRule(self.context,curve,first,last,source_knots=self.native_knots)
         elif hasattr(curve, 'source_spans') and hasattr(curve, 'original_polyline'):
             result = _MappedRule(self, curve, first, last, owner, index)
+            transition=scope_bank_transition(source.layout,index,curve)
+            if transition is not None:
+                cut_first,road,mouth,side,port=transition
+                cut_side=-1. if cut_first else 1.
+                level=road.profile.datum+float(road.profile.value(side))
+                cut_level=port.profile.datum+float(port.profile.value(cut_side))
+                if (abs(cut_level-level)>1e-10
+                        or np.linalg.norm(port.physical_gradient(0.,cut_side))>1e-10
+                        or not all(isinstance(r,_NativeCoordinateRule) and abs(r.z0-level)<=1e-10
+                                   for r in result.rules)):
+                    raise SourceCurbConditionUnavailable('Grade cut needs a level original bank and stationary curb endpoint')
+                slope=float(np.linalg.norm(road.physical_gradient(mouth,side)))
+                slopes=(0.,slope) if cut_first else (slope,0.)
+                result=_SourceRule(curve,first,last,level,level,*slopes)
         elif owner.kind in ('cycle_strip','cycle_port') and getattr(curve,'source_coordinates',None) is not None:
             from .owned_prefix_source_curbs import validate_curve
             validate_curve(self,source,index,curve,first,last)
@@ -981,7 +866,7 @@ class SourceCurbConditions:
             corner = source.layout.corners[0]
             a, b = corner.first, corner.second
             z0, z1 = a.profile.datum+float(a.profile.value(-1.)), b.profile.datum+float(b.profile.value(1.))
-            k0, k1 = _corner_slopes(corner)
+            k0, k1 = self._slopes(corner)
             if not hasattr(curve, 'points'):
                 raise SourceCurbConditionUnavailable('Source corner needs its prepared tangent-contact knots')
             points = np.asarray(curve.points)
@@ -1005,24 +890,85 @@ class SourceCurbConditions:
         return result
 
     def chain_rules(self, spans, points, closed, *, before=None, after=None, original=None):
+        return drain_steps(self.chain_rule_steps(spans, points, closed, before=before, after=after, original=original))
+
+    def apply(self, loop, data):
+        return drain_steps(self.apply_steps(loop, data))
+
+    def chain_rule_steps(self, spans, points, closed, *, before=None, after=None, original=None):
         if self.maximum_slope is None:
-            return self._chain_rules(spans, points, closed, before=before, after=after, original=original)
+            return (yield from self._chain_steps(spans, points, closed, before=before, after=after, original=original))
         baseline, failure = None, None
         try:
-            baseline = self._chain_rules(spans, points, closed, before=before, after=after, original=original)
+            baseline = yield from self._chain_steps(spans, points, closed, before=before, after=after, original=original)
         except (SourceAnchorConflict, SourceJetDirectionError) as error:
             failure = error
-        from .junction_bank_transitions import reconcile
-        rules, reports = reconcile(self, spans, points, closed, before=before, after=after,
+        from .junction_bank_transitions import reconcile_steps
+        rules, reports = yield from reconcile_steps(self, spans, points, closed, before=before, after=after,
                                     original=original, baseline=baseline, original_error=failure)
         self.transitions.extend(reports)
         return rules
 
-    def _chain_rules(self, spans, points, closed, *, before=None, after=None, original=None, soften=()):
+    def _prefill_steps(self, rules):
+        """Share smooth path frame evaluation within one window of native edges."""
+        from .boundary_jet_batch import _samples
+        from .source_offset_rules import SourceOffsetRule
+        from .surface_fields import _RulePiece
+        from .paths import Path
+        from .profiles import Crown
+        for start in range(0, len(rules), 64):
+            yield
+            group = []
+            for rule in rules[start:start+64]:
+                if (native_profile_edge(rule) or
+                        (type(rule) is _SourceRule and rule.z0 == rule.z1 and rule.k0 == rule.k1)):
+                    group.append((rule, rule, (0, 1)))
+                    continue
+                if type(rule) is SourceOffsetRule and rule.native:
+                    breaks = rule.polynomial_breaks()
+                    if not breaks:
+                        group.append((rule, rule, (0, 1)))
+                    elif 0. < breaks[0] <= breaks[-1] < 1.:
+                        # Do not evaluate across a native knot. Only the
+                        # outward endpoint of each terminal piece is needed.
+                        group.append((rule, _RulePiece(rule, 0., breaks[0]), (0,)))
+                        group.append((rule, _RulePiece(rule, breaks[-1], 1.), (1,)))
+                    continue
+                if (type(rule) is not _NativeCoordinateRule or rule.polynomial_breaks()
+                        or len(rule.records) != 1):
+                    continue
+                _, _, path, profile, _, _, _ = rule.records[0]
+                if type(path) is not Path or path.exact or type(profile) is not Crown:
+                    continue
+                if (id(rule), 0.) not in self.native_ends or (id(rule), 1.) not in self.native_ends:
+                    group.append((rule, rule, (0, 1)))
+            if len(group) < 4:
+                continue
+            try:
+                values, valid, _ = _samples([piece for _, piece, _ in group], np.array([0., 1.]))
+            except (ArithmeticError, ValueError, IndexError):
+                # Defer errors to the first actual use in chain order.
+                continue
+            valid &= np.isfinite(values).all(axis=(1, 2))
+            for i in np.flatnonzero(valid):
+                rule, _, ends = group[i]
+                for end in ends:
+                    row = values[i, end]
+                    self.native_ends.setdefault((id(rule), float(end)), (rule, (row[0], row[1:].copy())))
+
+    def _chain_steps(self, spans, points, closed, *, before=None, after=None, original=None, soften=(), terminal_starts=()):
+        hidden = self.hidden_profiles if closed and spans is self.group.loops[0].spans else ()
+        if hidden:
+            from .consumed_profiles import generated_fragment
         count, rules, source_rules = len(spans), [], []
         if not 1 <= count <= 20000:
             raise ValueError('Source curb conditions exceed their finite boundary budget')
+        verified_parents = set()
         for i, span in enumerate(spans):
+            if i % 8 == 0:
+                yield
+            if i % 128 == 0:
+                chords = self._native_chords(spans[i:i+128])
             label = rim_label(span, self.sources)
             source = self.sources[span.owner]
             if label.kind == 'mouth':
@@ -1030,18 +976,23 @@ class SourceCurbConditions:
                     raise ValueError('Source chain needs its original incoming profile condition')
                 rule = original[i]
             elif label.kind == 'curb':
-                rule = self.source_rule(span.owner, label.index, label.first, label.last)
+                rule = self._source_rule(span.owner, label.index, label.first, label.last,
+                                         verified_parents, chords)
                 if getattr(rule, 'corner_fragment', False):
                     if not rule.source_anchor:
                         rule = None
-                if i in soften:
+                if i in soften or (hidden and generated_fragment(rule, source.layout.boundaries[label.index], hidden)):
                     rule = None
             else:
                 raise ValueError('Source boundary conditions cannot hide an internal preparation seam')
             source_rules.append(rule if rule is not None else self.source_rule(
                 span.owner, label.index, label.first, label.last))
             rules.append(rule)
+        if count >= 4:
+            yield from self._prefill_steps(rules)
         for i, following in enumerate(rules):
+            if i % 8 == 0:
+                yield
             if following is None or (i == 0 and not closed):
                 continue
             previous = rules[(i-1) % count]
@@ -1070,7 +1021,7 @@ class SourceCurbConditions:
                     and abs(rule.z0-height) <= 1e-10 and abs(rule.z1-height) <= 1e-10
                     for rule in source_rules):
                 return source_rules
-            raise SourceCurbConditionUnavailable('Closed source curb needs an exposed original source anchor')
+            raise UnanchoredClosedCurb('Closed source curb needs an exposed original source anchor')
         starts = [i for i, rule in enumerate(rules) if rule is None
                   and (i == 0 and not closed or rules[(i-1) % count] is not None)]
         for start in starts:
@@ -1092,6 +1043,20 @@ class SourceCurbConditions:
             lengths = np.linalg.norm(vectors, axis=1)
             units = vectors/lengths[:, None]
             alignments=float(np.asarray(ga)@-right(units[0])),float(np.asarray(gb)@-right(units[-1]))
+            if closed and not soften and min(alignments) < -1e-6:
+                from .clipped_crest import crest_contacts
+                contacts = crest_contacts(self, spans, source_rules, ids)
+                if contacts is not None:
+                    rules[start-1], rules[at] = contacts
+                    za, ga = self._endpoint(contacts[0], 1.)
+                    zb, gb = self._endpoint(contacts[1], 0.)
+                    alignments = float(ga @ -right(units[0])), float(gb @ -right(units[-1]))
+            if closed and not soften and min(alignments) < -1e-6:
+                from .intact_corner import intact_steps
+                if (yield from intact_steps(self, spans, points, source_rules, ids, alignments)):
+                    for i in ids:
+                        rules[i] = source_rules[i]
+                    continue
             if min(alignments)<-1e-6:
                 error=SourceJetDirectionError('Exposed original source jet faces outside its retained corner chain')
                 at=ids[0] if alignments[0]<=alignments[1] else (ids[-1]+1)%count
@@ -1102,31 +1067,61 @@ class SourceCurbConditions:
             # one-sided normal is used consistently on every retained edge.
             ka, kb = float(np.linalg.norm(ga)), float(np.linalg.norm(gb))
             stations = np.r_[0., np.cumsum(lengths)]
+            edge_type = CurbEdge
+            if start in terminal_starts:
+                from .terminal_bank_policy import TerminalCurbEdge
+                edge_type = TerminalCurbEdge
             for j, i in enumerate(ids):
-                rules[i] = CurbEdge(float(za), float(zb), ka, kb, float(stations[-1]),
+                rules[i] = edge_type(float(za), float(zb), ka, kb, float(stations[-1]),
                     float(stations[j]), float(stations[j+1]), tuple(units[j]))
         return rules
 
-    def apply(self, loop, data):
-        rules = self.chain_rules(loop.spans, loop.xy, True, original=data.rules)
-        values = [self._endpoint(rule, 0.) for rule in rules]
+    def apply_steps(self, loop, data):
+        try:
+            rules = yield from self.chain_rule_steps(loop.spans, loop.xy, True, original=data.rules)
+        except UnanchoredClosedCurb:
+            if not loop.hole or data.ports or self.maximum_slope is None:
+                raise
+            from .closed_arc_curb import recover_steps
+            rules = yield from recover_steps(self, loop, data)
+        values = []
+        for i, rule in enumerate(rules):
+            if i % 8 == 0:
+                yield
+            values.append(self._endpoint(rule, 0.))
         heights, gradients = np.array([row[0] for row in values]), np.array([row[1] for row in values])
+        endpoints = np.full((2, len(rules)), np.nan)
+        endpoints[0] = heights
         for port in data.ports:
             heights[list(port.vertices)] = data.heights[list(port.vertices)]
             gradients[list(port.vertices)] = data.gradients[list(port.vertices)]
-        jump = max(abs(float(self._endpoint(rules[i-1], 1.)[0])-float(value[0]))
-                   for i, value in enumerate(values))
+        jumps = []
+        for i, value in enumerate(values):
+            if i % 8 == 0:
+                yield
+            end = float(self._endpoint(rules[i-1], 1.)[0])
+            jumps.append(abs(end-float(value[0])))
+            # Only reuse evaluations already memoized for immutable native rules.
+            if (id(rules[i-1]), 1.) in self.native_ends:
+                endpoints[1, i-1] = end
+            if (id(rules[i]), 0.) not in self.native_ends:
+                endpoints[0, i] = np.nan
+        jump = max(jumps)
         if jump > 1e-7:
             raise ValueError('Source curb heights do not join continuously: '+str(jump))
         if (not np.isfinite(gradients).all() or heights.min() < data.datum-1e-8
                 or heights.max() > data.ceiling+1e-8):
             raise ValueError('Source curb conditions exceed the original physical envelope')
         heights.flags.writeable = gradients.flags.writeable = False
-        result = replace(data, heights=heights, gradients=gradients, rules=tuple(rules))
+        endpoints.flags.writeable = False
+        rules = tuple(rules)
+        result = replace(data, heights=heights, gradients=gradients, rules=rules,
+                         _endpoint_table=(rules, endpoints))
         if self.transitions:
             from .junction_bank_transitions import TransitionBoundaryData
             return TransitionBoundaryData(result.xy, result.heights, result.gradients, result.rules,
-                result.ports, result.datum, result.ceiling, result.hole, tuple(self.transitions))
+                result.ports, result.datum, result.ceiling, result.hole, tuple(self.transitions),
+                _endpoint_table=result._endpoint_table)
         return result
 
 

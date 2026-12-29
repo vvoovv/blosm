@@ -34,10 +34,13 @@ class ResampledSourceCurb(PreparedCapCurb):
             if error[at]>tolerance:
                 index=first+1+at;keep.add(index);pending.extend(((first,index),(index,last)))
         indices=sorted(keep);maximum=0.
+        self.ordered_projection = True
         for first,last in zip(indices,indices[1:]):
             edge=original[last]-original[first]
             if float(edge@edge)<=1e-20:raise ValueError('Source curb normalization collapses an original finite interval')
             fraction=np.clip((original[first:last+1]-original[first])@edge/(edge@edge),0.,1.)
+            if last > first+1 and np.any(np.diff(fraction) <= 0.):
+                self.ordered_projection = False
             maximum=max(maximum,float(np.linalg.norm(original[first:last+1]-original[first]-fraction[:,None]*edge,axis=1).max()))
         if maximum>tolerance+1e-12:raise ValueError('Source curb normalization exceeds its polyline projection allowance')
         super().__init__(original[indices])

@@ -121,6 +121,10 @@ class PhysicalHoleCuts(CutPolicy):
         return BoundaryRef(loop, (edge+int(fraction > .5)) % len(group.loops[loop].xy), 0.)
 
     def cuts(self, group, context):
+        from .updates import drain_steps
+        return drain_steps(self.cuts_steps(group, context))
+
+    def cuts_steps(self, group, context):
         if not (self.eligible(group) or (self.allow_filled and self.filled_eligible(group))):
             raise ValueError('Physical-hole cuts need one certified exterior and physical holes')
         holes = [loop for loop in group.loops if loop.hole]
@@ -143,12 +147,12 @@ class PhysicalHoleCuts(CutPolicy):
             try:
                 self.extension_reports=[]
                 self.endpoint_reuse_reports=[]
-                return self._cuts(group, context, holes, center, axis, labels)
+                return (yield from self._cuts_steps(group, context, holes, center, axis, labels))
             except ValueError as exc:
                 failures.append(str(exc))
         raise PhysicalHoleCutError('Physical-hole partition found no bounded compatible cuts: ' + failures[-1])
 
-    def _cuts(self, group, context, holes, center, axis, labels):
+    def _cuts_steps(self, group, context, holes, center, axis, labels):
         normal = np.array((-axis[1], axis[0]))
         projected = [(loop.xy-center) @ axis for loop in group.loops]
         stations = []
@@ -170,6 +174,7 @@ class PhysicalHoleCuts(CutPolicy):
         owner = group.members[0]
         cuts = []
         for station in sorted(set(stations)):
+            yield
             hits = []
             for li, (loop, along) in enumerate(zip(group.loops, projected)):
                 following = np.roll(along, -1)
@@ -239,8 +244,9 @@ class PhysicalHoleCuts(CutPolicy):
             raise ValueError('Physical-hole partition exceeds its cut budget')
         # Two separate connections remove the repeated bridge vertex that a
         # single hole-to-exterior cut would leave in the half-edge face walk.
-        provisional = CompoundPartitioner(policy=_FixedCuts(cuts),
-            max_cuts=self.maximum_cuts, require_visibility=False).build(group, context)
+        yield
+        provisional = yield from CompoundPartitioner(policy=_FixedCuts(cuts),
+            max_cuts=self.maximum_cuts, require_visibility=False).build_steps(group, context)
         seen = set()
         for cut in cuts:
             seen.add(tuple(sorted(((cut.first.loop, cut.first.edge, cut.first.fraction),
@@ -249,7 +255,7 @@ class PhysicalHoleCuts(CutPolicy):
             indices = list(block.vertices)
             if len(indices) < 4:
                 continue
-            for refs in self._visible_diagonals(provisional,indices):
+            for refs in (yield from self._visible_diagonal_steps(provisional, indices)):
                 token = tuple(sorted((ref.loop, ref.edge, ref.fraction) for ref in refs))
                 if token not in seen:
                     seen.add(token)
@@ -258,18 +264,18 @@ class PhysicalHoleCuts(CutPolicy):
                         raise ValueError('Physical-hole partition exceeds its cut budget')
         return tuple(cuts)
 
-    def _visible_diagonals(self,provisional,indices):
+    def _visible_diagonal_steps(self,provisional,indices):
         policy=VisibilitySplitter(max_candidates=3072,max_cuts=32,minimum_clearance_ratio=.01)
         physical=[i for i,node in enumerate(indices) if node in provisional.boundary_refs]
         try:
-            diagonals=policy.split(provisional.xy[indices],endpoints=physical)
+            diagonals=yield from policy.split_steps(provisional.xy[indices],endpoints=physical)
         except ValueError as failure:
             if (not self.computational_extensions
                     or str(failure)!='Visibility decomposition needs another compatible cut family'):
                 raise
             semantic=set(range(len(indices)))-set(physical)
             if not semantic:raise
-            diagonals=policy.split(provisional.xy[indices],endpoints=None,semantic_endpoints=semantic)
+            diagonals=yield from policy.split_steps(provisional.xy[indices],endpoints=None,semantic_endpoints=semantic)
         if all(indices[a] in provisional.boundary_refs and indices[b] in provisional.boundary_refs
                for a,b in diagonals):
             return tuple((provisional.boundary_refs[indices[a]],provisional.boundary_refs[indices[b]])

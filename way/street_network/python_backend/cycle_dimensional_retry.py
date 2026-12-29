@@ -100,7 +100,7 @@ def certify_layout(context,group,consumed):
     return drain_steps(certify_layout_steps(context, group, consumed))
 
 
-def certify_layout_steps(context,group,consumed):
+def certify_layout_steps(context,group,consumed,*,proof_cache=None):
     """Prove complete widths of consumed roads and every real finite prefix."""
     from .source_strip_containment import certify_intervals_steps
     intervals={sid:[(0.,context[Key('path',sid)].length)] for sid in consumed}
@@ -111,7 +111,11 @@ def certify_layout_steps(context,group,consumed):
             first,last=(0.,station) if end==0 else (station,length)
             if last-first<=1e-9:continue
             intervals.setdefault(sid,[]).append((first,last))
-    result=yield from certify_intervals_steps(context,group,intervals)
-    from .cycle_terminal_ports import certify as certify_terminals
-    result['terminal_prefixes']=certify_terminals(group)
+    result=yield from certify_intervals_steps(context,group,intervals,proof_cache=proof_cache)
+    if any(getattr(f.layout,'terminal_merged_port',None) is not None for f in group.footprints):
+        from .cycle_terminal_ports import certify as certify_terminals
+        result['terminal_prefixes']=certify_terminals(group)
+    else:
+        if sum(not loop.hole for loop in group.loops)!=1:raise ValueError('Merged terminal strips require one physical exterior')
+        result['terminal_prefixes']=[]
     return result

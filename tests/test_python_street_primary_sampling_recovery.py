@@ -63,7 +63,7 @@ class PrimarySamplingRecoveryTests(unittest.TestCase):
         context=SimpleNamespace(network=SimpleNamespace(settings=Settings()),patterns=PatternLibrary())
         chart=CompoundQuadChart(context.patterns)
         expected=chart._build(group,context,require_quality=True)
-        with patch('tested_python_streets.partition.try_primary_sampling',
+        with patch('tested_python_streets.partition.try_primary_sampling_steps',
                 side_effect=AssertionError('successful primary entered sampling')):
             result=chart.build(group,context)
         np.testing.assert_array_equal(result.mesh.xyz,expected.mesh.xyz)
@@ -75,8 +75,11 @@ class PrimarySamplingRecoveryTests(unittest.TestCase):
         chart=CompoundQuadChart(context.patterns)
         sentinel=SimpleNamespace(metadata={})
         with patch.object(chart,'_build_steps',side_effect=QuadChartCellBudgetError('primary cell budget')):
-            with patch('tested_python_streets.partition.try_primary_sampling',return_value=sentinel) as recover:
-                with patch.object(chart,'_reflex',side_effect=AssertionError('secondary work ran')):
+            def recovered(*args):
+                yield
+                return sentinel
+            with patch('tested_python_streets.partition.try_primary_sampling_steps',side_effect=recovered) as recover:
+                with patch.object(chart,'_reflex_steps',side_effect=AssertionError('secondary work ran')):
                     self.assertIs(chart.build(group,context),sentinel)
         self.assertEqual(recover.call_count,1)
         self.assertEqual(recover.call_args.args[-1],'primary chart budget')

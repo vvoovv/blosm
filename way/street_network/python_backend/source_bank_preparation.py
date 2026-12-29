@@ -44,7 +44,7 @@ from .compound_ports import CompoundPortPlanner
 from .cycle_dimensional_retry import certify_layout_steps
 from .updates import drain_steps
 from .source_curb_rounding import patch
-from .source_mouth_clearance import advance_past_overlap
+from .source_mouth_clearance import advance_past_overlap_steps
 from .corner_radii import CornerContactError
 
 from .source_bank_reconciliation import PreparedBankFillet,SourceBankDiscovery,fit_exposed_switch,SOURCE_BANK_POLICY,SourceBankReconciliationError,SourceBankExposureError
@@ -131,7 +131,7 @@ def _apply_steps(planner,original,grids,proposals_and_fits):
             and source.layout.approaches[0] is arm]
         if len(matches)!=1:raise ValueError('Bank infill lost its exact original port inventory')
         ports.append(matches[0])
-    unchanged,remote=advance_past_overlap(planner,arms,outward,ports,
+    unchanged,remote=yield from advance_past_overlap_steps(planner,arms,outward,ports,
         tuple(source for source in candidate.footprints if not getattr(source.region,'boundary_only',False)),
         newgrids,candidate.members,max_candidates=0)
     if tuple(unchanged)!=tuple(outward) or remote:raise ValueError('Bank infill requires an unauthorized mouth advance')

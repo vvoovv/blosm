@@ -23,7 +23,7 @@ from .paths import right
 from .regions import RegionUnion
 from .corner_radii import CornerRadiusPolicy
 from .corner_radii import CornerContactError
-from .compound_ports import CompoundPortPlanner
+from .compounds import incomplete_ports
 from .cycle_dimensional_retry import certify_layout
 from .native_c2_polygon_exposure import certify as certify_polynomial_exposure,NativeC2ExposureError
 
@@ -392,7 +392,7 @@ def build_native_patch(context, group, reference, owner, settings, curvatures,
                     exposure=sum(abs(s.last-s.first) for s in spans)
                     if (len(loops)!=1 or loops[0].hole or abs(exposure-1.)>1e-8
                             or any(rim_label(s,inventory).kind=='internal' for loop in loops for s in loop.spans)
-                            or CompoundPortPlanner.incomplete_ports(candidate)):
+                            or incomplete_ports(candidate)):
                         raise OwnedCapChainCandidateError('Owned native cap-chain candidate is not continuously exposed with complete mouths')
                     continuous=certify_polynomial_exposure(core.controls,group.area_footprints)
                     width=certify_layout(context,candidate,())

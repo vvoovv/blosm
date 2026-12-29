@@ -8,14 +8,24 @@ adaptive intervals and Gauss integration, rather than a fixed dense subdivision
 for every segment. No SciPy or Blender API is required.
 """
 import math
+import weakref
+from collections import OrderedDict
+from contextvars import ContextVar
+from bisect import bisect_right
 from dataclasses import replace
 import numpy as np
 from .mesh import cross
 
 _GAUSS_X, _GAUSS_W = np.polynomial.legendre.leggauss(8)
+_GAUSS = tuple(zip(_GAUSS_X.tolist(), _GAUSS_W.tolist()))
 
 
 def right(vector):
+    if type(vector) is np.ndarray and vector.dtype == np.float64 and vector.ndim and vector.shape[-1] == 2:
+        out=np.empty_like(vector, order='C')
+        out[..., 0] = vector[..., 1]
+        out[..., 1] = -vector[..., 0]
+        return out
     return np.stack((vector[..., 1], -vector[..., 0]), axis=-1)
 
 
@@ -28,6 +38,56 @@ def unit(vector):
 
 class PathSampleBudgetExceeded(ValueError):
     """The requested sampling would exceed the supplied point allocation."""
+
+
+_planning_frames = ContextVar('street_planning_frames', default=None)
+
+
+class _PlanningFrames:
+    """Short-lived memo for immutable prepared paths within a single ownership plan."""
+    max_entries = 256
+    max_bytes = 2 * 1024**2
+
+    def __init__(self):
+        from .planning_contacts import ContactMemo
+        from .planning_unions import UnionMemo
+        self.unions = UnionMemo()
+        self.contacts = ContactMemo()
+        self.entries = OrderedDict()
+        self.size = 0
+
+    def frame(self, path, stations):
+        key = weakref.ref(path), stations.tobytes()
+        entry = self.entries.get(key)
+        if entry is not None:
+            self.entries.move_to_end(key)
+            return tuple(x.copy() for x in entry[0])
+        result = path._frame(stations)
+        size = len(key[1]) + sum(x.nbytes for x in result)
+        if size <= self.max_bytes:
+            while len(self.entries) >= self.max_entries or self.size + size > self.max_bytes:
+                _, (_, released) = self.entries.popitem(last=False)
+                self.size -= released
+            self.entries[key] = tuple(x.copy() for x in result), size
+            self.size += size
+        return result
+
+
+def planning_frame_steps(steps):
+    """Expose the memo only during next(), never across a cooperative yield."""
+    frames = _PlanningFrames()
+    try:
+        while True:
+            token = _planning_frames.set(frames)
+            try:
+                event = next(steps)
+            except StopIteration as done:
+                return done.value
+            finally:
+                _planning_frames.reset(token)
+            yield event
+    finally:
+        steps.close()
 
 
 class Path:
@@ -112,6 +172,7 @@ class Path:
         self.points = np.asarray(section.points, dtype=float)[:, :2]
         self.source_points = self.points.copy()
         self.local_bends = ()
+        self.anchor_run = None
         self.localized = False
         self.alignment_fallback = None
         self.endpoint_bends = endpoint_bends or {}
@@ -191,10 +252,13 @@ class Path:
                 if (endpoint_bends or not original_certified or not within_source_envelope(
                         original[2], self.source_points, self.deviation_limit)):
                     raise
-                self.points, self.chords, self.coefficients, self.knots = original
-                self.local_bends, self.localized = (), False
-                self.alignment_fallback = str(exc)
-                certified = self._certified()
+                self.local_bends = ()
+                certified = self._anchor_long_spans(tangent, reach)
+                if not certified:
+                    self.points, self.chords, self.coefficients, self.knots = original
+                    self.localized = False
+                    self.alignment_fallback = str(exc)
+                    certified = self._certified()
         if not certified:
             raise ValueError('Smooth offset curvature could fold this carriageway')
         parameters = [0.]
@@ -220,6 +284,33 @@ class Path:
         self.length = float(self.stations[-1])
         if self.localized:
             self.piece_stations = self.station(self.knots)
+
+    def _anchor_long_spans(self, tangents, reach):
+        """Try finite support on long chords before accepting a wide bow.
+
+        Keep the proven tangents, including shared endpoint directions.
+        Each new subspan belongs to one original finite segment. Increasing
+        the support length trades locality for more curvature reserve.
+        """
+        from .local_smoothing import anchored_controls, within_source_envelope
+        if len(self.source_points) < 3:
+            return False
+        for factor in (1.5, 2., 3., 4.):
+            run = factor*reach
+            points, directions, spans = anchored_controls(self.source_points, tangents, run, self.tolerance)
+            if len(points) == len(self.source_points):
+                break
+            self.points = points
+            delta = np.diff(points, axis=0)
+            self.chords = np.linalg.norm(delta, axis=1)
+            self.knots = np.r_[0., np.cumsum(self.chords)]
+            self.coefficients = self._coefficients(delta, directions)
+            self.localized = True
+            if (self._certified() and 1.5*reach*self.curvature_bound <= 1.
+                    and within_source_envelope(self.coefficients, points, self.alignment_limits[spans])):
+                self.anchor_run = run
+                return True
+        return False
 
     def _coefficients(self, delta, tangent):
         a, b = tangent[:-1] * self.chords[:, None], tangent[1:] * self.chords[:, None]
@@ -318,7 +409,139 @@ class Path:
                      0, len(self.parameters) - 2)
         return self.stations[at] + self._integral(self.parameters[at], parameter)
 
+    def _single_parameter(self, s):
+        """Scalar inverse on one adaptive leaf. None requests the general search."""
+        if not 0. <= s <= self.length:
+            return None
+        i = min(bisect_right(self.stations, s) - 1, len(self.stations) - 2)
+        lo, hi = self.parameters[i:i+2].tolist()
+        distance = s - self.stations.item(i)
+        if distance == 0.:
+            return lo
+        t = lo + (hi-lo) * distance / (self.stations.item(i+1) - self.stations.item(i))
+        j = bisect_right(self.knots, lo) - 1
+        start, stop = self.knots[j:j+2].tolist()
+        length = self.chords.item(j)
+        _, (ax, ay), (bx, by), (cx, cy) = self.coefficients[j].tolist()
+
+        def speed(value):
+            u = (value-start) / length
+            x = (ax + u*(2.*bx + 3.*u*cx)) / length
+            y = (ay + u*(2.*by + 3.*u*cy)) / length
+            return math.sqrt(x*x + y*y)
+
+        for iteration in range(4):
+            mid, half = (lo+t)*.5, (t-lo)*.5
+            # Rounding can put a node on the next cubic. Its derivative
+            # must then come from the right, as in the full interval search.
+            if (not lo <= t <= hi or (t >= stop and j+1 < len(self.chords))
+                    or mid + half*_GAUSS[0][0] < start or mid + half*_GAUSS[-1][0] >= stop):
+                return None
+            # For an affine leaf every Gauss node has the same speed.
+            if bx == by == cx == cy == 0.:
+                if iteration == 0:
+                    v = speed(t)
+                    integrated = float(np.sum([w*v for x, w in _GAUSS]))
+                error = half*integrated-distance
+                updated = t-error/v
+            else:
+                terms = [w * speed(mid + half*x) for x, w in _GAUSS]
+                error = half * float(np.sum(terms)) - distance
+                updated = t - error / speed(t)
+            updated = lo if updated < lo else hi if updated > hi else updated
+            if updated == t:
+                break
+            t = updated
+        return t
+
+    def _small_frame(self, stations):
+        rows = []
+        for s in stations.ravel().tolist():
+            t = self._single_parameter(s)
+            if t is None:
+                return None
+            j = min(bisect_right(self.knots, t) - 1, len(self.chords) - 1)
+            length = self.chords.item(j)
+            u = (t - self.knots.item(j)) / length
+            (x, y), (ax, ay), (bx, by), (cx, cy) = self.coefficients[j].tolist()
+            x += u*(ax + u*(bx + u*cx))
+            y += u*(ay + u*(by + u*cy))
+            dx = (ax + u*(2.*bx + 3.*u*cx)) / length
+            dy = (ay + u*(2.*by + 3.*u*cy)) / length
+            norm = math.sqrt(dx*dx + dy*dy)
+            if norm < 1e-10:
+                raise ValueError('A path has an undefined tangent')
+            rows.append((x, y, dx/norm, dy/norm))
+        values = np.asarray(rows).reshape(stations.shape + (4,))
+        return values[..., :2], values[..., 2:], right(values[..., 2:])
+
+    def _batch_parameters(self, stations):
+        """Reuse the leaf's cubic for all eight Gauss nodes and Newton steps."""
+        if not (stations.min() >= 0. and stations.max() <= self.length):
+            return None
+        i = np.minimum(self.stations.searchsorted(stations, side='right') - 1, len(self.stations)-2)
+        lo, hi = self.parameters[i], self.parameters[i+1]
+        distance = stations - self.stations[i]
+        t = lo + (hi-lo) * distance / (self.stations[i+1] - self.stations[i])
+        j = self.knots.searchsorted(lo, side='right') - 1
+        lower, upper = self.knots[j], self.knots[j+1]
+        upper[j == len(self.chords)-1] = np.inf  # final endpoint belongs to this piece
+        length = self.chords[j]
+        ax, ay = self.coefficients[j, 1].T
+        bx, by = self.coefficients[j, 2].T * 2.
+        cx, cy = self.coefficients[j, 3].T
+
+        def speed(u):
+            x = (ax + u*(bx + 3.*u*cx)) / length
+            y = (ay + u*(by + 3.*u*cy)) / length
+            return np.sqrt(x*x + y*y)
+
+        straight = not (bx.any() or by.any() or cx.any() or cy.any())
+        for iteration in range(4):
+            mid, half = (lo+t)*.5, (t-lo)*.5
+            nodes = mid[:, None] + half[:, None]*_GAUSS_X
+            if np.any((t < lo) | (t > hi) | (t >= upper)
+                      | (nodes[:, 0] < lower) | (nodes[:, -1] >= upper)):
+                return None
+            if straight:
+                if iteration == 0:
+                    v = speed((t-lower)/length)
+                    integrated = np.sum(v[:, None]*_GAUSS_W, axis=-1)
+                error = half*integrated-distance
+                updated = np.clip(t-error/v, lo, hi)
+            else:
+                values = speed((nodes.T - lower) / length).T
+                error = half * np.sum(values * _GAUSS_W, axis=-1) - distance
+                updated = np.clip(t - error / speed((t-lower)/length), lo, hi)
+            if np.array_equal(updated, t):
+                break
+            t = updated
+        return t
+
     def frame(self, station):
+        frames = _planning_frames.get()
+        if frames is not None and type(self) is Path and type(station) is np.ndarray:
+            if station.dtype == np.float64 and station.ndim == 1 and 8 < station.size <= 512:
+                return frames.frame(self, station)
+        return self._frame(station)
+
+    def _frame(self, station):
+        if type(self) is Path and not self.exact:
+            stations = np.asarray(station)
+            if stations.dtype == np.float64 and stations.ndim <= 1 and stations.size:
+                if stations.size <= 8:
+                    result = self._small_frame(stations)
+                    if result is not None:
+                        return result
+                else:
+                    parameter = self._batch_parameters(stations)
+                    if parameter is not None:
+                        p, d, _ = self.jet(parameter)
+                        tangent = unit(d)
+                        return p, tangent, right(tangent)
+        return self._general_frame(station)
+
+    def _general_frame(self, station):
         parameter = self.parameter(station)
         p, d, _ = self.jet(parameter)
         if self.exact:
@@ -468,7 +691,7 @@ class Path:
         return (np.where(bernstein.max(axis=1)+margin > 0., self.piece_curvature_bounds, 0.),
                 np.where(bernstein.min(axis=1)-margin < 0., self.piece_curvature_bounds, 0.))
 
-    def _offset_chord_bound(self, first, last, signed=None):
+    def _offset_chord_bound(self, first, last, signed=None, *, breaks=None):
         """Continuous error bound for every lateral offset in the pavement.
 
         For rightward offset r, ds_r=(1+r*kappa)ds and its exact arc length is
@@ -477,8 +700,14 @@ class Path:
         two outermost lateral values also covers every intermediate profile row.
         """
         positive, negative = self._signed_piece_bounds() if signed is None else signed
-        lo = max(0, int(np.searchsorted(self.piece_stations, first, side='right'))-1)
-        hi = min(len(positive), int(np.searchsorted(self.piece_stations, last, side='left'))+1)
+        if breaks is None:
+            lo = max(0, int(np.searchsorted(self.piece_stations, first, side='right'))-1)
+            hi = min(len(positive), int(np.searchsorted(self.piece_stations, last, side='left'))+1)
+        else:
+            # Include both neighbours when a computed metric station is at a bin boundary.
+            margin = max(1e-8, 256.*np.finfo(float).eps*max(1., self.length))
+            lo = max(0, int(np.searchsorted(breaks, first-margin, side='right'))-1)
+            hi = min(len(positive), int(np.searchsorted(breaks, last+margin, side='left')))
         pos = float(positive[lo:hi].max(initial=0.))
         neg = float(negative[lo:hi].max(initial=0.))
         ds = last-first
@@ -499,23 +728,25 @@ class Path:
             result = max(result, curvature*(length+margin)**2/8.+margin)
         return result
 
-    def _offset_samples(self, first, last, spacing, tolerance, max_samples):
+    def _offset_samples(self, first, last, spacing, tolerance, max_samples, *, chord_bound=None):
         """Avoid combining an inner curb's curvature with an outer curb's speed.
 
-        Used only for a newly recovered tight bend. Previously accepted paths
-        retain their complete row layout. Every new interval is certified;
-        there is no sampled-error relaxation or larger tolerance.
+        The caller may supply a tighter interval enclosure for a road whose
+        first grid exceeds the shape limits. Every returned interval is certified.
         """
-        signed = self._signed_piece_bounds()
+        if chord_bound is None:
+            signed = self._signed_piece_bounds()
+            def chord_bound(a, b):
+                return self._offset_chord_bound(a, b, signed)
         rows = [float(first)]
         target = .99*tolerance
         while rows[-1] < last-1e-10:
             start, finish = rows[-1], min(last, rows[-1]+spacing)
-            if self._offset_chord_bound(start, finish, signed) > target:
+            if chord_bound(start, finish) > target:
                 low, high = start, finish
                 for unused in range(18):
                     mid = .5*(low+high)
-                    if self._offset_chord_bound(start, mid, signed) <= target:
+                    if chord_bound(start, mid) <= target:
                         low = mid
                     else:
                         high = mid
@@ -533,7 +764,7 @@ class Path:
             for count in range(2, min(12, len(rows)-1)+1):
                 tail = np.linspace(rows[-count-1], rows[-1], count+1)
                 step = float(tail[1]-tail[0])
-                if step > minimum and all(self._offset_chord_bound(a, b, signed) <= tolerance
+                if step <= spacing+1e-10 and step > minimum and all(chord_bound(a, b) <= tolerance
                                           for a, b in zip(tail, tail[1:])):
                     best, minimum = tail, step
             if best is not None:

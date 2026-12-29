@@ -11,6 +11,7 @@ import numpy as np
 from .compounds import RimSegment, RimSpan, rim_label
 from .regions import BoundaryLoop, Region, RegionUnion
 from .mesh import cross
+from .updates import drain_steps
 
 
 class AnalyticalContactError(ValueError):
@@ -98,7 +99,21 @@ class CertifiedCurbSampler:
         values[0] = first  # Preserve the exact semantic contact, including its last ulp.
         return np.r_[values, last]
 
+    @staticmethod
+    def parity_interval(points):
+        """Choose the chord to bisect for an even interval count."""
+        return int(np.argmax(np.linalg.norm(np.diff(points, axis=0), axis=1)))
+
     def sample(self, curve, first, last):
+        return self._sample(curve, first, last)[0]
+
+    def _sample(self, curve, first, last):
+        """Keep final duplicate-check points local to this one sampling call."""
+        from .intersections import BoundaryCurve, Approach
+        reuse = (type(self) is CertifiedCurbSampler and type(curve) is BoundaryCurve
+                and curve.continuation is None
+                and type(curve.corner.first) is type(curve.corner.second) is Approach
+                and not any(k in vars(a) for a in (curve.corner.first, curve.corner.second) for k in ('point', 'frame')))
         self.last_piecewise_bounds = ()
         if hasattr(curve, 'certified_parameters'):
             parameters = curve.certified_parameters(self, first, last)
@@ -157,12 +172,12 @@ class CertifiedCurbSampler:
         else:
             raise ValueError('Analytical curb contacts have unresolved numerical duplicates')
         if (len(parameters) - 1) % 2:
-            points = curve(parameters)
-            at = int(np.argmax(np.linalg.norm(np.diff(points, axis=0), axis=1)))
+            if not reuse: points = curve(parameters)
+            at = self.parity_interval(points)
             parameters = np.insert(parameters, at + 1, .5 * (parameters[at] + parameters[at + 1]))
         if len(parameters) > self.max_samples:
             raise ValueError('Certified curb sampling exceeds its sample budget')
-        return parameters
+        return parameters, points if reuse and len(points) == len(parameters) else None
 
 
 class AnalyticalBoundarySampler:
@@ -298,20 +313,26 @@ class AnalyticalBoundarySampler:
         raise AnalyticalContactError('Analytical curb contact needs a different local intersection branch')
 
     def build(self, group):
+        return drain_steps(self.build_steps(group))
+
+    def build_steps(self, group, *, thin_straights=False):
         self.retained_arc_contact_tokens=set()
         self.retained_arc_contact_handoffs=[]
+        if any(source.layout is None for source in group.footprints):
+            raise ValueError('Analytical compound sampling needs the source footprint layouts')
         from .canonical_source_curb_runs import canonicalize
         group,self.source_curb_canonicalizations=canonicalize(group,self.curves.spacing)
         sources = {p.region.owner: p for p in group.footprints}
         layouts = {owner: source.layout for owner, source in sources.items()}
-        if any(layout is None for layout in layouts.values()):
-            raise ValueError('Analytical compound sampling needs the source footprint layouts')
         loops, total = [], 0
+        self.removed_samples = 0
         self.curve_reports = []
         for loop in group.loops:
             labels = [rim_label(span, sources) for span in loop.spans]
             contacts = {}
             for at, last in enumerate(loop.spans):
+                if at % 128 == 0:
+                    yield
                 first = loop.spans[at - 1]
                 if first.owner == last.owner:
                     continue
@@ -329,6 +350,8 @@ class AnalyticalBoundarySampler:
                 raise ValueError('Closed compound boundary has no finite analytical curb intervals')
             points, spans = [], []
             for index, start in enumerate(starts):
+                if index % 8 == 0:
+                    yield
                 end = starts[(index + 1) % len(starts)]
                 owner, label = loop.spans[start].owner, labels[start]
                 if label.kind == 'mouth':
@@ -347,24 +370,37 @@ class AnalyticalBoundarySampler:
                     if last <= first:
                         raise ValueError('Retained analytical curb interval reverses or collapses')
                     layout = layouts[owner]
-                    parameters = self.curves.sample(layout.boundaries[label.index], first, last)
+                    curve = layout.boundaries[label.index]
+                    if type(self.curves) is CertifiedCurbSampler and 'sample' not in vars(self.curves):
+                        parameters, sampled = self.curves._sample(curve, first, last)
+                    else:
+                        parameters, sampled = self.curves.sample(curve, first, last), None
                     if self.curves.last_piecewise_bounds:
                         self.curve_reports.append(dict(owner=owner.text(), curve=label.index,
                             pieces=self.curves.last_piecewise_bounds))
+                    if thin_straights:
+                        from .compact_rings import thin_leads
+                        if sampled is None:
+                            sampled = curve(parameters)
+                        new = thin_leads(curve, parameters, sampled, self.curves.spacing)
+                        if new is not parameters:
+                            self.removed_samples += len(parameters) - len(new)
+                            parameters, sampled = new, curve(new)
                     count = len(parameters) - 1
                     if total + count > self.max_samples:
                         raise ValueError('Analytical compound boundary exceeds its sample budget')
-                    sampled = layout.boundaries[label.index](parameters)
+                    if sampled is None:
+                        sampled = curve(parameters)
                     points.extend(sampled[:-1])
                     spans.extend(RimSpan(owner, RimSegment('curb', label.index, float(a), float(b)))
                                  for a, b in zip(parameters, parameters[1:]))
                     total += count
-            if total > self.max_samples:
+            if total + self.removed_samples > self.max_samples:
                 raise ValueError('Analytical compound boundary exceeds its sample budget')
             xy = np.asarray(points)
             # Check independently from the radial chart's visibility test.
             checked = xy[::-1] if loop.hole else xy
-            RegionUnion().build((Region(group.members[0], checked),))
+            yield from RegionUnion().build_steps((Region(group.members[0], checked),))
             xy.flags.writeable = False
             loops.append(BoundaryLoop(xy, tuple(spans)))
         if sum(not loop.hole for loop in loops) != 1 or len(loops) != len(group.loops):

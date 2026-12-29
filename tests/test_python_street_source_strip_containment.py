@@ -29,6 +29,62 @@ def group(outer,holes=()):
 
 
 class SourceStripContainmentTests(unittest.TestCase):
+    def test_packed_intervals_match_scalar_through_vertices_and_concave_edges(self):
+        from tested_python_streets import finite_containment as fc
+        polygon = np.array([(0,0),(6,0),(6,4),(4,4),(4,1),(2,1),(2,4),(0,4)], float)
+        edge = np.roll(polygon, -1, axis=0)-polygon
+        lengths = np.linalg.norm(edge, axis=1)
+        rng = np.random.default_rng(42)
+        first = np.vstack((polygon, [[-1,1],[0,0],[1,1]], rng.uniform(-1,7,(125,2))))
+        last = np.vstack((polygon[::-1], [[7,1],[6,6e-12],[1,1]], rng.uniform(-1,7,(125,2))))
+        delta = last-first
+        offsets, low, high = fc._batch_stations(first, delta, polygon, edge, lengths)
+        for i, (a, d) in enumerate(zip(first, delta)):
+            expected = fc._intersection_stations(a, d, polygon, edge, lengths)
+            section = slice(offsets[i], offsets[i+1])
+            np.testing.assert_array_equal(low[section], expected[:-1])
+            np.testing.assert_array_equal(high[section], expected[1:])
+        for inside in (True, False):
+            proof = fc.segments_on_polygon_side(first, last, polygon, inside=inside,
+                                                 tolerance=1e-7, classifier=fc._classify)
+            expected = [fc.segment_on_polygon_side(a, b, polygon, inside=inside)
+                        for a, b in zip(first, last)]
+            np.testing.assert_array_equal(proof, expected)
+
+    def test_reuse_requires_the_same_sampled_strip_holes_and_error_band(self):
+        from unittest.mock import patch
+        from tested_python_streets import source_strip_containment as strips
+        from tested_python_streets.updates import drain_steps
+        cache = strips.StripProofCache()
+        c = context()
+        g = group(((-1.,-2.),(11.,-2.),(11.,2.),(-1.,2.)),
+                  (((4.,1.2),(4.,1.8),(6.,1.8),(6.,1.2)),))
+
+        def check(ctx=c, **kwargs):
+            return drain_steps(strips.certify_intervals_steps(ctx, g, {1:[(0., c.path.length)]},
+                               proof_cache=cache, **kwargs))
+
+        with patch.object(strips, '_prove_cells_steps', wraps=strips._prove_cells_steps) as verify:
+            baseline = check()
+            self.assertEqual(check(), baseline)
+            self.assertEqual(verify.call_count, 1)
+            with self.assertRaisesRegex(ValueError, 'budget'):
+                check(maximum_cells=1)
+            check(maximum_error=.001)
+            self.assertEqual(verify.call_count, 2)
+            displaced = context(((0.,.1,0.),(10.,.1,0.)))
+            check(displaced)
+            self.assertEqual(verify.call_count, 3)
+            g.loops[1].xy[:, 1] -= .5
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, 'hole'):
+                    check()
+            self.assertEqual(verify.call_count, 5)
+            g.loops[1].xy[:, 1] += .5
+            g.loops[0].xy[1:3, 0] = 9.
+            with self.assertRaisesRegex(ValueError, 'clips'):
+                check()
+
     def test_remote_bend_does_not_exhaust_budget_for_a_straight_owned_interval(self):
         c = context(((0,0,0), (2,.15,0), (4,.5,0), (6,.5,0), (8,.5,0), (160,.5,0)))
         owner = group(((19.,-1.), (61.,-1.), (61.,2.), (19.,2.)))

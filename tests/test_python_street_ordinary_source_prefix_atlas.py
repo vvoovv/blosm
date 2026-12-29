@@ -165,6 +165,27 @@ class OrdinarySourcePrefixAtlasTests(unittest.TestCase):
             products[Key('path',first.id)] = PathProvider.build(context,first,())
             OrdinarySourcePrefixScope.build(BuildContext(context.network,products,context.patterns),group)
 
+    def test_prefix_signatures_ignore_import_identity_but_track_dependencies(self):
+        from tested_python_streets import ordinary_source_prefix_atlas as prefix
+        context, group = straight_scope_fixture()
+        other = BuildContext(replace(context.network, uuid='second-import'),
+                             context.products, context.patterns)
+        site, = group.members
+        inventory = (site, context.network.intersections[0].ends, (), (site,), (), (), (), (), ())
+
+        def check():
+            context.digest = other.digest = lambda key: fingerprint(key.text())
+            expected = signature(context, group)
+            self.assertIsNotNone(expected)
+            self.assertEqual(expected, signature(other, group))
+            other.digest = lambda key: 'changed'
+            self.assertNotEqual(expected, signature(other, group))
+
+        check()
+        with patch.object(prefix, 'native_eligible', return_value=True), \
+                patch.object(prefix, '_native_prefix_inventory', return_value=inventory):
+            check()
+
     def test_signature_closes_every_actual_path_profile_range_and_original_site(self):
         context, group = admitted()
         original_digest = context.digest

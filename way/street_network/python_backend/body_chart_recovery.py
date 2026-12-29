@@ -5,6 +5,7 @@ whole road width. Reuse the semantic direct-quad topology, then the maintained
 fixed-rim energy, rotations and interior refinement. Physical bank/profile
 vertices, their keys and the dynamic source height field stay authoritative.
 """
+from .updates import drain_steps
 import numpy as np
 from .bundle_terminal_caps import seed_terminal_chart
 from .drainage import BoundaryDrainage
@@ -106,6 +107,9 @@ class FixedRimBodyRecovery:
             exact_whole_boundary_edges=True,conforming_quad_disk=True)
 
     def build(self, outer, seam, name):
+        return drain_steps(self.build_steps(outer, seam, name))
+
+    def build_steps(self, outer, seam, name):
         rim,keys,values,corners = self.boundary(outer,seam,self.field)
         builder = self.builder
         atlas = FourSidedQuadChart(builder.patterns,max_cells=builder.max_cells)
@@ -113,7 +117,7 @@ class FixedRimBodyRecovery:
         mapped,seed = seed_terminal_chart(mapped,len(rim))
         # Reproduce the maintained semantic seed before trying new search
         # order; its previous shape correction is a useful positive seed.
-        mapped,previous = QuadShapeCorrection(max_cells=builder.max_cells,max_iterations=250).improve(mapped)
+        mapped,previous = yield from QuadShapeCorrection(max_cells=builder.max_cells,max_iterations=250).improve_steps(mapped)
         xy = self.frame.world(mapped.xyz[:,:2])
         xy[:len(rim)] = rim
         initial = Mesh(np.c_[xy,np.zeros(len(xy))],mapped.quads,
@@ -131,10 +135,10 @@ class FixedRimBodyRecovery:
             for power in (0,1,2):
                 try:
                     if power:
-                        candidate,relaxed = FixedRimQuality(iterations=500,power=power).improve(initial)
+                        candidate,relaxed = yield from FixedRimQuality(iterations=500,power=power).improve_steps(initial)
                     else:
                         candidate,relaxed = initial,None
-                    candidate,corrected = chart._correct(candidate,retry_rotations=True)
+                    candidate,corrected = yield from chart._correct_steps(candidate,retry_rotations=True)
                     mesh,result_keys,report = self._surface(candidate,rim,keys,values,name)
                     return mesh,result_keys,dict(report,
                         construction='failed-only semantic fixed-rim pavement recovery',

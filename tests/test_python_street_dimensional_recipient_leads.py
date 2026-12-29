@@ -4,6 +4,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 import math
 import unittest
+from unittest.mock import patch
 import numpy as np
 import _python_street_package
 from tested_python_streets.model import Section,End,Intersection,Network,Settings,Key
@@ -76,10 +77,21 @@ class DimensionalRecipientLeadTests(unittest.TestCase):
                 self.assertLessEqual(record['complete_source_width']['maximum_error'],.002)
 
     def test_an_unsupported_strict_circle_does_not_gain_width_continuation_authority(self):
-        # The pre-existing circular-to-dimensional retry is STYLE-only here.
-        # Recipient admission must not reinterpret an authored STRICT circle.
+        # STRICT can now use a pair of the exact requested radius. Prove
+        # that disabling that option still cannot authorize a dimensional lead.
         for reverse in (False,True):
-            with self.assertRaisesRegex(ValueError,'internal fillet preparation seam'):
+            _,_,layout,group=fixture(reverse=reverse,mode='STRICT')
+            physical=group.physical_layout
+            record=physical.ordinary_complete_mouth_clearance
+            self.assertFalse(record.get('dimensional_recipient_lead_advances'))
+            fit=record['local_width_transition']
+            self.assertEqual(fit['policy'],'STRICT_TANGENT_ARC_PAIR')
+            self.assertEqual(physical.mouths,layout.mouths)
+            for arc in physical.boundaries[fit['corner']].pieces[1].chain.pieces:
+                self.assertEqual(arc.corner.radius,2.)
+            self.assertLessEqual(record['complete_source_width']['maximum_error'],.002)
+            with patch('tested_python_streets.bank_arc_pair.fit_steps',side_effect=lambda *a: iter(())), \
+                    self.assertRaisesRegex(ValueError,'internal fillet preparation seam'):
                 fixture(reverse=reverse,mode='STRICT')
 
     def test_only_the_actual_narrow_producer_and_exact_normal_reserve_are_admitted(self):

@@ -92,6 +92,14 @@ class OrdinaryPortTests(unittest.TestCase):
         self.assertIsNotNone(group.physical_layout)
         self.assertFalse(CompoundPortPlanner.incomplete_ports(group))
         self.assertEqual(sum(loop.hole for loop in group.loops),1)
+        # Consuming the first parent at 1.024 m leaves no legal third
+        # radius. Look ahead without shrinking the independent outer join.
+        layout=group.physical_layout
+        np.testing.assert_allclose(sorted(f.radius for f in layout.retained_arc_fillets),
+                                   [.8192,.8192,.8192,2.4],rtol=0.,atol=1e-10)
+        declines=layout.source_retained_arc_policy['consumed_interval_fit_declines']
+        self.assertTrue(any(row['reason']=='FUTURE_MINIMUM_PARENT_INTERVAL'
+                            and abs(row['radius']-1.024)<1e-10 for row in declines))
         sampled=AnalyticalBoundarySampler().build(group)
         inventory={f.region.owner:f.layout for f in sampled.footprints}
         boundaries=[BoundaryConditions().build(sampled,loop,inventory) for loop in sampled.loops]

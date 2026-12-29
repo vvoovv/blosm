@@ -6,6 +6,7 @@ have fixed their graph. Layer tags never become invented physical elevations.
 """
 from collections import Counter, defaultdict
 from itertools import combinations
+from time import perf_counter
 
 
 class ConnectivityAudit:
@@ -15,9 +16,21 @@ class ConnectivityAudit:
             for key, default in (('layer', '0'), ('bridge', 'no'), ('tunnel', 'no')))
 
     def read(self, ways, splits, *, source_topology=False):
+        steps = self.read_steps(ways, splits, source_topology=source_topology)
+        while True:
+            try:
+                next(steps)
+            except StopIteration as done:
+                return done.value
+
+    def read_steps(self, ways, splits, *, source_topology=False):
         events = defaultdict(list)
+        deadline = perf_counter() + .015
         for way in ways:
             for segment in way.segments:
+                if perf_counter() >= deadline:
+                    yield None
+                    deadline = perf_counter() + .015
                 first, last = tuple(segment.v1), tuple(segment.v2)
                 points = splits.get((first, last), splits.get((last, first), (first, last)))
                 for point in points:
@@ -29,6 +42,9 @@ class ConnectivityAudit:
         rows = []
         seen = set()
         for point, participants in events.items():
+            if perf_counter() >= deadline:
+                yield None
+                deadline = perf_counter() + .015
             for (a, an), (b, bn) in combinations(participants, 2):
                 if an & bn:
                     continue  # Explicit OSM connectivity, including grade transitions.

@@ -65,6 +65,25 @@ class PythonStreetBundleTests(unittest.TestCase):
             reversed_delta = np.max(abs(pavement_edges[:, ::-1] - edge), axis=(1, 2))
             self.assertLess(float(np.minimum(delta, reversed_delta).min()), 1e-8)
 
+    def test_free_end_grid_quality_survives_reversed_bundle_direction_and_flat_display(self):
+        source = divided_network(model)
+        bundle = source.bundles[0]
+        reversed_members = tuple(model.BundleMember((model.Traversal(m.path[0].section_id, False),))
+                                 for m in reversed(bundle.members))
+        built = []
+        for scale in (0., 10.):
+            network = replace(source, bundles=(replace(bundle, members=reversed_members),),
+                              settings=replace(source.settings, exaggeration=scale))
+            result = PythonMeshBackend(network.settings).prepare(network)
+            part = result.products[model.Key('separator', 7)]
+            self.assertEqual(part.metadata['attached_caps'], [False, True])
+            self.assertLess(part.metadata['quality']['maximum_edge_ratio'], 4.)
+            self.assertLess(part.metadata['physical_slopes']['maximum'], .08)
+            built.append(part.mesh)
+        np.testing.assert_array_equal(built[0].xyz[:, :2], built[1].xyz[:, :2])
+        np.testing.assert_array_equal(built[0].quads, built[1].quads)
+        self.assertTrue(np.all(built[0].xyz[:, 2] == 0.))
+
     def test_curved_varying_gap_and_unequal_widths_generate_no_pavement_overlap(self):
         network = free_bundle(((-12., 0., 0.), (-14., 25., 0.), (-10., 50., 0.)),
                               ((8., 0., 0.), (14., 25., 0.), (10., 50., 0.)), width_b=8.)

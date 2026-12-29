@@ -1,4 +1,5 @@
 """Continuous complete-quad containment in explicitly supplied source strips."""
+from .updates import drain_steps
 import math
 import numpy as np
 from .finite_containment import segments_on_polygon_side
@@ -9,12 +10,16 @@ from .source_strip_containment import _distance
 
 
 def _certify_side(mesh, boundary, inside, band, classifier):
+    return drain_steps(_certify_side_steps(mesh, boundary, inside, band, classifier))
+
+def _certify_side_steps(mesh, boundary, inside, band, classifier):
     other = np.roll(boundary, -1, axis=0)
     edge_low, edge_high = np.minimum(boundary, other), np.maximum(boundary, other)
     error = ('A pavement quad leaves its finite original source strips' if inside else
              'A pavement quad fills a real original source gap')
     batch = max(1, min(128, 32768 // len(boundary)))
     for start in range(0, len(mesh.quads), batch):
+        yield None
         quads = mesh.xyz[mesh.quads[start:start+batch], :2]
         low = np.nextafter(quads.min(axis=1)-band, -np.inf)
         high = np.nextafter(quads.max(axis=1)+band, np.inf)
@@ -48,6 +53,10 @@ def _certify_side(mesh, boundary, inside, band, classifier):
 
 def certify_mesh(mesh, curves, *, source_error, mesh_error, maximum_error,
                  max_cells=16000, max_segments=20000):
+    return drain_steps(certify_mesh_steps(mesh, curves, source_error=source_error, mesh_error=mesh_error, maximum_error=maximum_error, max_cells=max_cells, max_segments=max_segments))
+
+def certify_mesh_steps(mesh, curves, *, source_error, mesh_error, maximum_error,
+                 max_cells=16000, max_segments=20000):
     """Check finite source polygons, including a hole fully inside a quad.
 
     Curves must be the actual two sides of each explicitly owned visible source
@@ -67,7 +76,7 @@ def certify_mesh(mesh, curves, *, source_error, mesh_error, maximum_error,
                        for curve in curves[index:index+2])
         xy = np.vstack((first, last[::-1]))
         operands.append(Region(Key('body_source_strip', index//2), xy if signed_area(xy) > 0. else xy[::-1]))
-    loops = RegionUnion(max_segments=max_segments).build(operands)
+    loops = yield from RegionUnion(max_segments=max_segments).build_steps(operands)
     outer = [loop.xy for loop in loops if not loop.hole]
     holes = [loop.xy for loop in loops if loop.hole]
     if len(outer) != 1:
@@ -76,9 +85,9 @@ def certify_mesh(mesh, curves, *, source_error, mesh_error, maximum_error,
     if source_error+band > maximum_error+1e-12:
         raise ValueError('Finite source-mesh numerical band exceeds its complete error allocation')
     classifier = SourceProofClassifier()
-    _certify_side(mesh, outer[0], True, band, classifier)
+    yield from _certify_side_steps(mesh, outer[0], True, band, classifier)
     for hole in holes:
-        _certify_side(mesh, hole, False, band, classifier)
+        yield from _certify_side_steps(mesh, hole, False, band, classifier)
     return dict(proof='continuous_complete_quad_edges_inside_finite_original_strip_union',
         source_chord_error=source_error, mesh_boundary_band=band,
         maximum_combined_error=source_error+band, maximum_error=maximum_error,
