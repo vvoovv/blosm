@@ -134,6 +134,40 @@ def fit_steps(context, site, layout, failing_section, certify, *, corner_index=N
     return None
 
 
+def crest_steps(context, site, layout, failing_section, certify, *, certify_steps):
+    """Fit a preferred width transition along one continuous median crest.
+
+    The original radius and wider-lead alternatives have already failed. A
+    change in width can need a tighter transition within the existing mouths.
+    Opposing crests without continuous Bundle membership are not eligible.
+    """
+    from .corner_radii import CornerRadiusPolicy
+    for i, corner in enumerate(layout.corners):
+        a, b = corner.first, corner.second
+        if (corner.radius_mode != 'STYLE' or not corner.continuation or corner.center is not None
+                or a.profile.half != -1 or b.profile.half != 1
+                or abs(a.width-b.width) <= 1e-6
+                or max((a, b), key=lambda x: x.width).source.id != failing_section
+                or not _continuous_separator_crest(context, a, b)):
+            continue
+        attempts = list(corner.radius_attempts)
+        for radius in CornerRadiusPolicy.candidates(corner.requested_radius, corner.radius_mode):
+            if radius >= corner.radius:
+                continue
+            attempts.append(radius)
+            corners = list(layout.corners)
+            corners[i] = replace(corner, radius=radius, radius_attempts=tuple(attempts),
+                                 fit_policy='STYLE_CONTINUOUS_CREST')
+            fitted = yield from fit_steps(context, site, replace(layout, corners=tuple(corners)),
+                failing_section, certify, corner_index=i, certify_steps=certify_steps)
+            if fitted is not None:
+                candidate, proof, record = fitted
+                record.update(policy=corners[i].fit_policy, requested_radius=corner.requested_radius,
+                              radius_attempts=attempts)
+                return candidate, proof, record
+    return None
+
+
 def fit_with_wider_approach_lead(context, site, layout, failing_section, certify):
     return drain_steps(wider_approach_steps(context, site, layout, failing_section, certify))
 

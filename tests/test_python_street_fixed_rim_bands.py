@@ -12,6 +12,40 @@ from tested_python_streets.model import Key
 
 
 class FixedRimBandTests(unittest.TestCase):
+    def test_wider_bands_keep_the_dipped_end_of_a_long_separator(self):
+        from unittest.mock import patch
+        from tested_python_streets import separator_surfaces as surfaces
+
+        # A rounded end dips 1.5 m in the middle. At 90/64 m from the
+        # end the cut hits four edges, while 90/32 m gives a single chord.
+        x = np.linspace(0., 8., 13)[:-1]
+        y = np.linspace(0., 89., 129)[:-1]
+        theta = np.linspace(0., np.pi/2, 5)[:-1]
+        top = np.linspace(7., 1., 13)[:-1]
+        xy = np.vstack((np.c_[x, np.zeros_like(x)], np.c_[np.full_like(y, 8.), y],
+            np.c_[7.+np.cos(theta), 89.+np.sin(theta)],
+            np.c_[top, 90.-1.5*np.sin(np.pi*(top-1.)/6.)**2],
+            np.c_[1.-np.sin(theta), 89.+np.cos(theta)], np.c_[np.zeros_like(y), 89.-y]))
+        boundary = np.c_[xy, np.full(len(xy), .08)]
+        original, counts = surfaces._chart_steps, []
+
+        def only_bands(builder, points):
+            # Exercise both real band constructions and all their child charts.
+            if points.shape == xy.shape:
+                if type(builder) is not BandedSeparatorChart:
+                    raise ValueError('Other whole-rim charts unavailable')
+                counts.append(builder.bands)
+            return (yield from original(builder, points))
+
+        with patch.object(surfaces, '_chart_steps', only_bands):
+            result = surfaces.FixedRimSeparator(PatternLibrary()).build(
+                boundary, datum=0., height=.08, exaggeration=1.)
+        self.assertEqual(counts, [64, 32])
+        self.assertEqual(result.metadata['selected_chart'], 'wider-fixed-rim-bands')
+        self.assertEqual(result.metadata['chart']['rim_certificate']['added_boundary_samples'], 0)
+        np.testing.assert_array_equal(result.mesh.xyz[:len(xy)], boundary)
+        self.assertLessEqual(result.mesh.validate()['maximum_edge_ratio'], 8.)
+
     def test_one_short_bank_edge_uses_one_seed_quad_and_keeps_the_rim(self):
         x = np.r_[np.arange(0.,4.,.5),4.,4.004,np.arange(4.5,8.1,.5)]
         bottom = np.column_stack((x,np.zeros(len(x))))

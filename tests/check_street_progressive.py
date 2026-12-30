@@ -327,6 +327,23 @@ class StreetProgressiveChecks(unittest.TestCase):
         bpy.context.view_layer.objects.active = obj
         return obj, text
 
+    def test_file_bounds_with_saved_origin(self):
+        # A previous import can have a different center from the incoming file.
+        origin = (52.001, 13.001)
+        for progressive in (False, True):
+            with self.subTest(progressive=progressive):
+                settings = self.prepare(progressive)
+                settings.relativeToInitialImport = True
+                settings.coordinatesAsFilter = False
+                scene = bpy.context.scene
+                scene['lat'], scene['lon'] = origin
+                if progressive:
+                    self.drain(self.new_session())
+                else:
+                    self.assertEqual(bpy.ops.blosm.import_data(), {'FINISHED'})
+                self.assertEqual((scene['lat'], scene['lon']), origin)
+                self.assertEqual(len(scene_state()), 3)
+
     def test_actual_osm_adapter_exact_parity(self):
         self.prepare(False)
         self.assertEqual(bpy.ops.blosm.import_data(), {'FINISHED'})

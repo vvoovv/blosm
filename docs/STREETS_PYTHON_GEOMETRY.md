@@ -1,5 +1,63 @@
 # Python street geometry: current construction and continuation points
 
+## Reimporting streets and fitting skew crossings
+
+An unfiltered OSM file supplies its own geographic extent, even in a scene
+that already has an origin. **Relative to initial import** keeps the saved
+projection. The street clipper uses the two projected corners of the new
+extent. An explicit coordinate filter or a download uses the requested
+rectangle. See [the OSM import session](../app/osm_import.py).
+
+### A wide approach can extend beyond a neighbouring curb
+
+At a shallow four-arm crossing, two acute forks can meet on either side of
+an outer curb. The usual circular construction may put a contact on the
+backward extension of one road. The pavement then cuts into a third road,
+even several metres away from the node. Clipping the road to fit that curb
+would lose some of its width. Exposing the temporary cross-section used
+to prepare it would leave a sharp step in the outline.
+
+After ordinary width checks and the incident transition fail,
+[the skew crossing fit](../way/street_network/python_backend/skew_crossing.py)
+can replace one such **STYLE** curb between two full crowns. The two acute
+corners, the opposite curb, all road widths and all entrance planes stay
+fixed. The solver tries up to seven contact distances within the available
+leads. It matches position, tangent and curvature on the original smooth
+road edges. For a base curve $C(t)$, outward unit chord normal $n$ and
+displacement $d$, the trial curve is
+
+$$
+B(t) = C(t) + 64d\,t^3(1-t)^3 n, \qquad 0 \le t \le 1.
+$$
+
+The added term leaves the first two derivatives at both ends unchanged.
+Since it also leaves the coordinate along the chord unchanged, the solver
+can project samples from all eight road edges onto the base curve and
+estimate how far to move the curb outward. The samples only propose a
+distance. Bernstein bounds must certify curvature, and the complete source
+strips must remain inside both the initial and resampled footprints.
+The cap check remains in force when the fit fails.
+
+### Width changes along a median
+
+When consecutive Sections share one continuous Bundle crest, a change in
+width can require more length than the available entrance allows. After the
+fixed-radius options fail, [the crest fit](../way/street_network/python_backend/local_width_continuation.py)
+tries the normal sequence of smaller style radii within the same entrance
+planes. The crest keeps its height and zero gradient. Explicit radii remain
+strict. Matching heights alone cannot establish Bundle continuity.
+
+For a long separator, very short end bands can make valid quads impossible
+near a rounded tip. If all existing [separator layouts](../way/street_network/python_backend/separator_surfaces.py)
+fail, a final layout uses 32 internal bands instead of 64. All pavement
+boundary vertices and edges, the cell budget, the positive-corner checks
+and the maximum edge ratio of eight remain fixed.
+
+See the [junction regressions](../tests/test_python_street_skew_crossing.py)
+and [separator tests](../tests/test_python_street_fixed_rim_bands.py).
+
+## Earlier development notes
+
 For the dev151 changes in the street development checkout, see
 [divided crossings and median clearance](STREETS_DIVIDED_CROSSINGS.md)
 and [short jogs between long spans](STREETS_PYTHON_LOCAL_SMOOTHING.md#short-jogs-between-long-spans-dev151).

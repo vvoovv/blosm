@@ -17,7 +17,7 @@ from .regions import RegionUnion
 from .routes import Route, RouteTopology
 from .source_strip_containment import SourceStripContainmentError
 
-ORDINARY_MOUTH_POLICY = '17-finite-strict-bank-arc-pair'
+ORDINARY_MOUTH_POLICY = '18-skew-bank-and-crest-width'
 
 
 class PreparedOwnerClearanceRequired(ValueError):

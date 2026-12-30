@@ -503,13 +503,15 @@ class OsmImport:
         elif app.osmSource != 'file':
             osm.setProjection((app.minLat+app.maxLat)/2., (app.minLon+app.maxLon)/2.)
         flat = app.mode is app.realistic and app.forests
-        extent = flat and app.osmSource == 'file' and bounds is None
+        # A saved origin fixes the projection, but says nothing about the
+        # footprint of the new file. Read its bounds even without flat terrain.
+        file_extent = app.osmSource == 'file' and bounds is None
         self.phase = 'Parsing OSM'
         if (not self.requested and not self.settings['commandLineMode'] and not bpy.app.background
                 and (self.extract_paths or app.osmSource == 'file')):
             source = 'regional extracts' if self.extract_paths else 'local file'
             driver.show_blocking_status(f'Importing OSM from {source}...')
-        yield from self.parse_file(osm, app.osmFilepath, forceExtentCalculation=extent, bounds=bounds,
+        yield from self.parse_file(osm, app.osmFilepath, forceExtentCalculation=file_extent, bounds=bounds,
                                    extract_paths=self.extract_paths)
         # Intersecting ways and polygons retain their nodes even when every
         # vertex lies outside the extent. Layer visibility is independent.
@@ -569,7 +571,7 @@ class OsmImport:
             app.incompleteRelations = app.missingWays = None
             if not osm.projection:
                 osm.setProjection((osm.minLat+osm.maxLat)/2., (osm.minLon+osm.maxLon)/2.)
-        if extent:
+        if flat and file_extent:
             app.minLat, app.maxLat, app.minLon, app.maxLon = osm.minLat, osm.maxLat, osm.minLon, osm.maxLon
             if osm.rNodes and not osm.ways:
                 # Point-only extracts need a small border: a ray exactly on a
@@ -592,8 +594,10 @@ class OsmImport:
         self.phase = 'Preparing OSM features'
         # The street/facade managers on buildings_gn consume projected bounds.
         if osm.projection:
-            app.minX, app.minY = app.projection.fromGeographic(osm.minLat, osm.minLon)[:2]
-            app.maxX, app.maxY = app.projection.fromGeographic(osm.maxLat, osm.maxLon)[:2]
+            # Downloads and filtered extracts use the requested rectangle.
+            area = osm if file_extent else app
+            app.minX, app.minY = app.projection.fromGeographic(area.minLat, area.minLon)[:2]
+            app.maxX, app.maxY = app.projection.fromGeographic(area.maxLat, area.maxLon)[:2]
         if app.logger:
             app.logger.processStart()
         for manager in app.managers:

@@ -290,7 +290,7 @@ class BundleProvider(FeatureProvider):
                     lambda context, source=bundle, keys=shared, owner=island: self.build(context, source, keys, owner),
                     lambda context, source=bundle, keys=shared, owner=island:
                         numerical_time_slices(self.build_steps(context, source, keys, owner))),
-                version='6-open-cap-shared-owner' if island == bundle.id else '6-open-cap-separator',
+                version='7-banded-shared-owner' if island == bundle.id else '7-banded-separator',
                 signature=(lambda context, source=bundle, dependencies=deps, added=tuple(sorted(extra)):
                     self.signature(context, source, dependencies, added, handoffs)))
 

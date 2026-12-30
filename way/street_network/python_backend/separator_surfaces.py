@@ -312,7 +312,12 @@ class FixedRimSeparator:
                     ('multiple-local-bands', MultipleLocalSeparatorBands(self.patterns, spacing=self.spacing,
                          interior_spacing=2. * self.spacing, max_cells=self.max_cells)),
                     ('refined-layers', RefinedSeparatorLayers(self.patterns, spacing=.75 * self.spacing,
-                         max_cells=self.max_cells)))
+                         max_cells=self.max_cells)),
+                    # A short last band can leave too little room to grade
+                    # a rounded tip. Halve the internal cut count only after
+                    # all existing charts fail. Every rim edge stays fixed.
+                    ('wider-fixed-rim-bands', BandedSeparatorChart(self.patterns, bands=32,
+                         spacing=self.spacing, interior_spacing=2. * self.spacing, max_cells=self.max_cells)))
         for name, builder in (*early, *builders):
             try:
                 chart = yield from _chart_steps(builder, boundary[:, :2])
@@ -334,6 +339,6 @@ class FixedRimSeparator:
                     dict(maximum=0., percentile_99=0., samples_per_quad=9),
                 boundary_vertices=n, failed_charts=failures, selected_chart=name,
                 interior_spacing=chart.metadata.get('interior_spacing',
-                    2. * self.spacing if name in ('partitioned', 'paired-rim') else self.spacing),
+                    2. * self.spacing if name in ('partitioned', 'paired-rim', 'wider-fixed-rim-bands') else self.spacing),
                 construction='fixed-rim direct quad separator chart'))
         raise SeparatorChartUnavailable('No accepted fixed-rim separator chart: ' + '; '.join(failures))
